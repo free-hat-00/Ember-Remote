@@ -121,6 +121,8 @@ pub struct RemoteApp {
     last_reconnect_try: Instant,
     reconnect_backoff: Duration,
     last_device_check: Instant,
+    pub discovered_hosts: Vec<String>,
+    pub discovering: bool,
     last_opacity: u8,
     pending_view_applied: bool,
 }
@@ -247,6 +249,8 @@ impl RemoteApp {
             last_reconnect_try: Instant::now() - Duration::from_secs(60),
             reconnect_backoff: Duration::from_secs(5),
             last_device_check: Instant::now(),
+            discovered_hosts: Vec::new(),
+            discovering: false,
             last_opacity: 255,
             pending_view_applied: false,
         };
@@ -398,6 +402,15 @@ impl RemoteApp {
         });
     }
 
+    pub fn discover_now(&mut self) {
+        if self.demo {
+            self.discovered_hosts = vec!["192.168.1.50:5555".into()];
+            return;
+        }
+        self.discovering = true;
+        self.send(Job::Discover);
+    }
+
     pub fn connect_now(&mut self) {
         self.connecting = true;
         self.persist();
@@ -516,6 +529,10 @@ impl RemoteApp {
                 }
                 WorkerMsg::IconFailed { .. } => {}
                 WorkerMsg::NowPlaying(info) => self.now_playing = info,
+                WorkerMsg::Discovered(hosts) => {
+                    self.discovering = false;
+                    self.discovered_hosts = hosts;
+                }
                 WorkerMsg::ScreenshotSaved(path) => self.toast(format!("Saved {path}")),
                 WorkerMsg::CommandOk(name) => {
                     self.last_action = name;
