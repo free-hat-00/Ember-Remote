@@ -1,0 +1,16 @@
+# Rust build output
+/app/target/
+/target/
+
+# Local runtime config (may contain device addresses)
+firestick-remote.json
+**/firestick-remote.json
+
+# Local screenshots and capture leftovers
+/app/shots/
+*.pdb
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
