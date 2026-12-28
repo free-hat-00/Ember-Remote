@@ -110,7 +110,14 @@ pub fn default_shortcuts() -> Vec<Shortcut> {
     };
     vec![
         mk("Netflix", "com.netflix.ninja"),
-        mk("Prime Video", "com.amazon.amazonvideo"),
+        // Prime Video has no standalone package on Fire TV (baked into
+        // the launcher, permission-gated), so it cannot be a default.
+        // Settings is baked in too but launches via the launcher activity.
+        Shortcut {
+            label: "Settings".into(),
+            package: "com.amazon.tv.settings.v2".into(),
+            activity: "com.amazon.tv.launcher/.ui.SettingsActivity".into(),
+        },
         mk("Disney+", "com.disney.disneyplus"),
         mk("YouTube", "com.amazon.firetv.youtube"),
         mk("Hulu", "com.hulu.plus"),
