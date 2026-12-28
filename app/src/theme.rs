@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, FontId, TextStyle};
 
-// Aurora OLED: true-black base, hairline outlines, aurora accent light.
+// Fire OLED: true-black base, hairline outlines, Fire orange + Prime blue.
 pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
 pub const BODY: Color32 = Color32::from_rgb(4, 5, 9);
 pub const CARD: Color32 = Color32::from_rgb(10, 12, 19);
@@ -10,13 +10,13 @@ pub const CARD_HI: Color32 = Color32::from_rgb(18, 21, 32);
 pub const BTN: Color32 = Color32::from_rgb(8, 10, 16);
 pub const BTN_HI: Color32 = Color32::from_rgb(22, 26, 40);
 pub const BTN_PRESS: Color32 = Color32::from_rgb(16, 20, 34);
-pub const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(20, 140, 128);
-pub const AURORA_GREEN: Color32 = Color32::from_rgb(52, 235, 170);
-pub const AURORA_BLUE: Color32 = Color32::from_rgb(56, 140, 250);
-pub const AURORA_VIOLET: Color32 = Color32::from_rgb(150, 92, 246);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 153, 0); // Fire orange
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(190, 105, 0);
+pub const AURORA_GREEN: Color32 = Color32::from_rgb(255, 190, 70); // amber
+pub const AURORA_BLUE: Color32 = Color32::from_rgb(0, 168, 225); // Prime blue
+pub const AURORA_VIOLET: Color32 = Color32::from_rgb(0, 85, 175); // deep Prime blue
 pub const POWER: Color32 = Color32::from_rgb(120, 32, 38);
-pub const PLAY: Color32 = Color32::from_rgb(14, 90, 84);
+pub const PLAY: Color32 = Color32::from_rgb(120, 62, 4);
 pub const TEXT: Color32 = Color32::from_rgb(242, 245, 250);
 pub const MUTED: Color32 = Color32::from_rgb(138, 146, 164);
 pub const OK: Color32 = Color32::from_rgb(61, 220, 132);
@@ -91,19 +91,19 @@ pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// Aurora gradient: green -> teal -> blue -> violet. `t` in 0..=1.
+/// Fire gradient: amber -> Fire orange -> Prime blue -> deep blue.
 pub fn aurora_color(t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.34 {
-        lerp_color(AURORA_GREEN, ACCENT, t / 0.34)
-    } else if t < 0.67 {
-        lerp_color(ACCENT, AURORA_BLUE, (t - 0.34) / 0.33)
+    if t < 0.45 {
+        lerp_color(AURORA_GREEN, ACCENT, t / 0.45)
+    } else if t < 0.75 {
+        lerp_color(ACCENT, AURORA_BLUE, (t - 0.45) / 0.30)
     } else {
-        lerp_color(AURORA_BLUE, AURORA_VIOLET, (t - 0.67) / 0.33)
+        lerp_color(AURORA_BLUE, AURORA_VIOLET, (t - 0.75) / 0.25)
     }
 }
 
-/// Soft aurora glow: layered translucent discs, teal left / violet right.
+/// Soft fire glow: layered translucent discs, orange left / Prime blue right.
 pub fn paint_aurora_glow(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
     for (offset, color) in [
         (egui::vec2(-radius * 0.35, 0.0), ACCENT),
