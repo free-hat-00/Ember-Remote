@@ -20,7 +20,15 @@ pub fn cache_dir() -> PathBuf {
         .map(|p| p.to_path_buf())
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("firestick-remote-icons")
+    let current = base.join("ember-icons");
+    if !current.is_dir() {
+        // Pre-rename cache: move it over so icons don't refetch.
+        let legacy = base.join("firestick-remote-icons");
+        if legacy.is_dir() {
+            let _ = std::fs::rename(&legacy, &current);
+        }
+    }
+    current
 }
 
 pub fn cached_path(package: &str) -> PathBuf {
