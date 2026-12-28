@@ -737,11 +737,12 @@ fn draw_mini_vertical(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
         mini_chrome_row(app, ui);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            key_btn(app, ui, "m_back", Icon::Back, "", theme::BTN, Vec2::splat(38.0), keys::BACK);
-            key_btn(app, ui, "m_home", Icon::Home, "", theme::BTN, Vec2::splat(38.0), keys::HOME);
-            key_btn(app, ui, "m_play", Icon::PlayPause, "", PLAY, Vec2::splat(38.0), keys::MEDIA_PLAY_PAUSE);
-            hold_btn(app, ui, "m_vd", Icon::VolDown, "", theme::BTN, Vec2::splat(38.0), keys::VOLUME_DOWN);
-            hold_btn(app, ui, "m_vu", Icon::VolUp, "", theme::BTN, Vec2::splat(38.0), keys::VOLUME_UP);
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let btn = 52.0;
+            ui.add_space(((ui.available_width() - (btn * 3.0 + 20.0)) * 0.5).max(0.0));
+            big_key_btn(app, ui, "m_back", Icon::Back, "Back", btn, keys::BACK);
+            key_btn(app, ui, "m_play", Icon::PlayPause, "Play / Pause", PLAY, Vec2::splat(btn), keys::MEDIA_PLAY_PAUSE);
+            big_key_btn(app, ui, "m_home", Icon::Home, "Home", btn, keys::HOME);
         });
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
@@ -777,11 +778,10 @@ fn draw_mini_bar(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
                     ui.label(RichText::new(app.device_label()).size(12.0).strong());
                 });
                 ui.horizontal(|ui| {
-                    key_btn(app, ui, "b_back", Icon::Back, "", theme::BTN, Vec2::new(42.0, 42.0), keys::BACK);
-                    key_btn(app, ui, "b_home", Icon::Home, "", theme::BTN, Vec2::new(42.0, 42.0), keys::HOME);
-                    key_btn(app, ui, "b_play", Icon::PlayPause, "", PLAY, Vec2::new(42.0, 42.0), keys::MEDIA_PLAY_PAUSE);
-                    hold_btn(app, ui, "b_vd", Icon::VolDown, "", theme::BTN, Vec2::new(42.0, 42.0), keys::VOLUME_DOWN);
-                    hold_btn(app, ui, "b_vu", Icon::VolUp, "", theme::BTN, Vec2::new(42.0, 42.0), keys::VOLUME_UP);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    big_key_btn(app, ui, "b_back", Icon::Back, "Back", 48.0, keys::BACK);
+                    key_btn(app, ui, "b_play", Icon::PlayPause, "Play / Pause", PLAY, Vec2::splat(48.0), keys::MEDIA_PLAY_PAUSE);
+                    big_key_btn(app, ui, "b_home", Icon::Home, "Home", 48.0, keys::HOME);
                 });
             });
             let hit = widgets::dpad(ui, 96.0);
