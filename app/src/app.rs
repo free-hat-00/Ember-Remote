@@ -691,7 +691,7 @@ impl RemoteApp {
                     if t >= 1.0 {
                         self.window_anim = None;
                         if !self.mini {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 560.0)));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(320.0, 480.0)));
                         }
                     } else {
                         ctx.request_repaint();
@@ -756,7 +756,7 @@ impl RemoteApp {
                     if t >= 1.0 {
                         self.window_anim = None;
                         if !self.mini {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 560.0)));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(320.0, 480.0)));
                         }
                     }
                 }
@@ -808,7 +808,34 @@ impl RemoteApp {
         }
     }
 
+    fn track_full_window(&mut self, ctx: &egui::Context) {
+        if self.mini || self.window_anim.is_some() || !matches!(self.mode_switch, ModeSwitch::Idle) {
+            return;
+        }
+        let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else {
+            return;
+        };
+        let size = inner.size();
+        if size.x < 32.0 || size.y < 32.0 {
+            return;
+        }
+        let pos = ctx
+            .input(|i| i.viewport().outer_rect.map(|r| r.min))
+            .unwrap_or(inner.min);
+        let changed = self
+            .full_geom
+            .map(|(_, prev)| (prev.x - size.x).abs() > 0.5 || (prev.y - size.y).abs() > 0.5)
+            .unwrap_or(true);
+        // Remember the size the user chose. Never push that size back onto the
+        // window while they are dragging an edge.
+        self.full_geom = Some((pos, size));
+        if changed {
+            ctx.request_repaint();
+        }
+    }
+
     fn tick_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        install_resize_redraw(frame);
         if !self.pending_view_applied && self.frames >= 2 {
             self.pending_view_applied = true;
             if self.mini {
@@ -990,6 +1017,7 @@ impl eframe::App for RemoteApp {
         if self.transition_alpha < 0.999 {
             // Drawn below; opacity is applied inside the panels.
         }
+        self.track_full_window(ctx);
         if self.mini {
             crate::ui::draw_mini(self, ctx, &mut text_focused_now);
         } else {
@@ -1222,6 +1250,71 @@ fn set_hwnd_opacity(hwnd: isize, alpha: u8) {
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
         SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as i32);
         SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+}
+
+fn install_resize_redraw(frame: &eframe::Frame) {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::Graphics::Gdi::{RedrawWindow, RDW_INTERNALPAINT, RDW_INVALIDATE, RDW_UPDATENOW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CallWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+            WM_SIZE, WM_SIZING, WNDPROC,
+        };
+
+        static INSTALLED: AtomicBool = AtomicBool::new(false);
+        static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+
+        unsafe extern "system" fn resize_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            let old = OLD_PROC.load(Ordering::SeqCst);
+            let prev: WNDPROC = std::mem::transmute(old);
+            let result = CallWindowProcW(prev, hwnd, msg, wparam, lparam);
+            if msg == WM_SIZING || msg == WM_SIZE || msg == WM_EXITSIZEMOVE {
+                // Windows runs a modal loop while an edge is dragged. Ask for an
+                // immediate paint so the remote reflows with the frame instead of
+                // staying clipped at the previous width.
+                RedrawWindow(
+                    hwnd,
+                    std::ptr::null(),
+                    0 as _,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_INTERNALPAINT,
+                );
+            }
+            if msg == WM_ENTERSIZEMOVE {
+                RedrawWindow(hwnd, std::ptr::null(), 0 as _, RDW_INVALIDATE | RDW_INTERNALPAINT);
+            }
+            result
+        }
+
+        if INSTALLED.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(handle) = frame.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return;
+        };
+        let hwnd = h.hwnd.get() as isize as HWND;
+        unsafe {
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, resize_proc as *const () as isize);
+            if prev != 0 {
+                OLD_PROC.store(prev, Ordering::SeqCst);
+                INSTALLED.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = frame;
     }
 }
 
