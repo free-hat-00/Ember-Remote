@@ -1,0 +1,17 @@
+{
+  "revision": 2,
+  "brief": {
+    "question": "Build a desktop Firestick TV remote (Rust/egui) with clickable buttons, keyboard control, ADB network connection, and editable sideloaded-app shortcuts.",
+    "purpose": "Let user control Firestick on same network from computer without physical remote.",
+    "targets": [
+      "app/ (new cargo project)"
+    ],
+    "constraints": [],
+    "done_when": "cargo build succeeds in app/, --screenshot saves a non-blank PNG of the remote UI, ADB keyevent/launch/discovery paths implemented."
+  },
+  "plan": [],
+  "hypotheses": [],
+  "findings": [],
+  "handoff": "Built Rust/egui Firestick desktop remote in app/ (Cargo.toml, src/main.rs, eframe 0.29). cargo build and --release succeed; --screenshot saves 450x840 PNG (shots/now.png, now2.png, ~88KB non-blank). Features: ADB discovery (PATH/$ADB/Android SDK/platform-tools beside exe), connect/disconnect/pair, device list+pick, on-screen Power/Search/Back/Home/Menu/D-pad/Volume/PlayPause/rewind/ff/CH buttons via `input keyevent`, keyboard mapping (arrows/Enter/Esc/Space/,/./M/=/-/PgUp/PgDn, Ctrl|Alt+1-8 launches shortcuts), editable app tiles (add/remove/defaults, sync `pm list packages -3`, resolve-activity + am start -n with monkey fallback), type-on-TV (`input text`), persisted config firestick-remote.json beside exe. ADB NOT present on this dev machine, so no live Firestick test (unknown unk_275700066bf099e7). egui 0.29 notes: Frame::none(), Button::rounding(), screenshot reply is InputEvent::Screenshot{image:Arc<ColorImage>} in i.events, must request repeatedly (every 10 frames after frame 25). Voice button disabled (not possible via ADB keyevents).",
+  "updated": "2026-12-26T14:50:07Z"
+}

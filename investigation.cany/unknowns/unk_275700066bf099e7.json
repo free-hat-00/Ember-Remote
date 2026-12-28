@@ -1,0 +1,14 @@
+{
+  "id": "unk_275700066bf099e7",
+  "revision": 1,
+  "question": "Does the remote actually control a real Firestick (keyevents, pairing, app launches) and does ADB discovery work on the user's PC?",
+  "severity": "high",
+  "domain": "device",
+  "status": "open",
+  "probes": [
+    "Run app on a PC with adb installed, connect to a real Firestick (Developer options > ADB debugging on), press each button and confirm TV response",
+    "Add a sideloaded app via Edit apps and launch it"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}
