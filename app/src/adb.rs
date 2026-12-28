@@ -35,6 +35,7 @@ pub enum Job {
         activity: String,
     },
     ListPackages { serial: String },
+    FetchIcons { serial: String, packages: Vec<String> },
     Screenshot { serial: String },
     NowPlaying { serial: String },
     Sleep { serial: String },
@@ -45,6 +46,8 @@ pub enum WorkerMsg {
     Log(String),
     Devices(Vec<DeviceInfo>),
     Packages(Vec<String>),
+    IconReady { package: String },
+    IconFailed { package: String },
     AdbFound(bool),
     Connected { serial: String, host: String },
     ConnectFailed(String),
@@ -640,6 +643,29 @@ fn handle_job(adb: &Path, job: Job, tx: &Sender<WorkerMsg>) {
                 let _ = tx.send(WorkerMsg::Log(format!("Listing apps failed: {out}")));
             }
         }
+        Job::FetchIcons { serial, packages } => {
+            if serial.is_empty() {
+                return;
+            }
+            for package in packages {
+                if crate::app_icons::is_cached(&package) {
+                    let _ = tx.send(WorkerMsg::IconReady { package });
+                    continue;
+                }
+                match fetch_one_icon(adb, &serial, &package) {
+                    Ok(()) => {
+                        let _ = tx.send(WorkerMsg::Log(format!("Fetched icon for {package}.")));
+                        let _ = tx.send(WorkerMsg::IconReady { package });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerMsg::Log(format!(
+                            "No icon for {package}: {e}"
+                        )));
+                        let _ = tx.send(WorkerMsg::IconFailed { package });
+                    }
+                }
+            }
+        }
         Job::Screenshot { serial } => {
             if serial.is_empty() {
                 let _ = tx.send(WorkerMsg::CommandFailed("No device selected — connect first.".into()));
@@ -697,6 +723,100 @@ fn handle_job(adb: &Path, job: Job, tx: &Sender<WorkerMsg>) {
             }
         }
     }
+}
+
+/// Pull one app's launcher icon from the device into the local cache.
+/// Streams just the icon entry out of the APK when on-device `unzip`
+/// works; falls back to pulling the whole APK and extracting locally.
+fn fetch_one_icon(adb: &Path, serial: &str, package: &str) -> Result<(), String> {
+    use crate::app_icons;
+    if !app_icons::valid_package(package) {
+        return Err("invalid package name".into());
+    }
+    let (ok, out) = adb_shell(adb, serial, &format!("pm path {package}"));
+    if !ok {
+        return Err(format!("pm path failed: {out}"));
+    }
+    let apks = app_icons::parse_pm_path(&out);
+    if apks.is_empty() {
+        return Err("app not installed on the device".into());
+    }
+    let mut last_err = String::new();
+    for apk in &apks {
+        // APK paths come from the device; only accept plain path chars
+        // before interpolating into a shell command.
+        if !apk
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '='))
+        {
+            continue;
+        }
+        // Fast path: list + stream the icon entry on-device.
+        let (ok, listing) = adb_shell(adb, serial, &format!("unzip -l '{apk}'"));
+        if ok {
+            let entries = app_icons::parse_unzip_list(&listing);
+            if let Some(entry) = app_icons::best_icon_entry(&entries) {
+                let (ok, bytes, err) = run_adb_bytes(
+                    adb,
+                    &[
+                        "-s".into(),
+                        serial.to_string(),
+                        "exec-out".into(),
+                        "unzip".into(),
+                        "-p".into(),
+                        apk.clone(),
+                        entry.to_string(),
+                    ],
+                );
+                if ok {
+                    if let Some(png) = app_icons::normalize_icon_png(&bytes) {
+                        if app_icons::store_cached(package, &png).is_some() {
+                            return Ok(());
+                        }
+                    }
+                }
+                last_err = format!("unzip -p failed: {err}");
+            } else {
+                last_err = "no icon entry in APK".into();
+            }
+        }
+        // Fallback: pull the APK and extract locally.
+        let tmp = app_icons::cache_dir().join(format!(".{package}.apk.tmp"));
+        if std::fs::create_dir_all(app_icons::cache_dir()).is_ok() {
+            let (ok, out) = run_adb(
+                adb,
+                &[
+                    "-s".into(),
+                    serial.to_string(),
+                    "pull".into(),
+                    apk.clone(),
+                    tmp.to_string_lossy().to_string(),
+                ],
+            );
+            if ok {
+                let pulled = std::fs::read(&tmp).unwrap_or_default();
+                let _ = std::fs::remove_file(&tmp);
+                if pulled.len() > 300 * 1024 * 1024 {
+                    last_err = "APK too large to pull for an icon".into();
+                    continue;
+                }
+                if let Some(png) = app_icons::extract_icon_png(&pulled) {
+                    if app_icons::store_cached(package, &png).is_some() {
+                        return Ok(());
+                    }
+                }
+                last_err = "no extractable icon in pulled APK".into();
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+                last_err = format!("adb pull failed: {out}");
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "icon fetch failed".into()
+    } else {
+        last_err
+    })
 }
 
 fn launch_app(

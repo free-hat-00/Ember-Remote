@@ -4,6 +4,7 @@
 //! All ADB work runs on a background thread; the UI never blocks on it.
 
 mod adb;
+mod app_icons;
 mod app;
 mod config;
 mod dock;

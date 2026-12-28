@@ -336,7 +336,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                                 let sc = &shortcuts[*idx];
                                 ui.vertical(|ui| {
                                     ui.set_width(tile_w);
-                                    let resp = shortcut_tile(ui, *idx, &sc.label, tile_w);
+                                    let resp = shortcut_tile(ui, *idx, &sc.label, tile_w, app.icon_texture(&sc.package));
                                     if resp.clicked() && !app.edit_mode {
                                         app.launch(sc);
                                     }
@@ -416,6 +416,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                     if ui.button("Defaults").clicked() {
                         app.cfg.shortcuts = config::default_shortcuts();
                         app.persist();
+                        app.request_icons();
                     }
                     if ui.button("Sync from Firestick").clicked() {
                         app.sync_packages();
@@ -455,6 +456,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                                 activity: String::new(),
                             });
                             app.persist();
+                            app.request_icons();
                         }
                         app.pick_package.clear();
                     }
@@ -722,6 +724,27 @@ fn draw_mini_bar(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
 fn mini_fav(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize) {
     let idx = app.cfg.mini.favorites[slot];
     if let Some(sc) = app.cfg.shortcuts.get(idx).cloned() {
+        if let Some(tex) = app.icon_texture(&sc.package) {
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(72.0, 34.0), egui::Sense::click());
+            ui.painter().rect(
+                rect,
+                10.0,
+                theme::tile_color(idx),
+                Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.10)),
+            );
+            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+            ui.painter().image(
+                tex,
+                icon_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            if resp.on_hover_text(&sc.label).clicked() {
+                app.launch(&sc);
+            }
+            return;
+        }
         let resp = widgets::remote_button(
             ui,
             format!("mfav{slot}"),
@@ -901,8 +924,14 @@ fn tile_width(available: f32) -> f32 {
     }
 }
 
-fn shortcut_tile(ui: &mut egui::Ui, idx: usize, label: &str, width: f32) -> egui::Response {
-    let size = Vec2::new(width, 52.0);
+fn shortcut_tile(
+    ui: &mut egui::Ui,
+    idx: usize,
+    label: &str,
+    width: f32,
+    icon: Option<egui::TextureId>,
+) -> egui::Response {
+    let size = Vec2::new(width, 56.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let id = egui::Id::new(("shortcut-tile", idx));
     let hover = ui.ctx().animate_bool(id.with("hover"), response.hovered());
@@ -913,21 +942,48 @@ fn shortcut_tile(ui: &mut egui::Ui, idx: usize, label: &str, width: f32) -> egui
         fill,
         Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.08 + hover * 0.12)),
     );
-    let text_w = (width - 18.0).max(24.0);
-    let mut job = egui::text::LayoutJob::simple(
-        label.to_string(),
-        egui::FontId::proportional(13.0),
-        TEXT,
-        text_w,
-    );
-    job.wrap.max_rows = 2;
-    job.wrap.overflow_character = Some('…');
-    let galley = ui.ctx().fonts(|fonts| fonts.layout_job(job));
-    let pos = Pos2::new(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    ui.painter().galley(pos, galley, TEXT);
+    if let Some(tex) = icon {
+        // Real app icon instead of the name; name lives in the tooltip.
+        let side = 44.0;
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
+        ui.painter().image(
+            tex,
+            icon_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        // No icon fetched yet: monogram + name so the tile is still usable.
+        let initial: String = label.chars().take(1).collect::<String>().to_uppercase();
+        let galley = ui.ctx().fonts(|fonts| {
+            fonts.layout_no_wrap(
+                initial,
+                egui::FontId::proportional(20.0),
+                TEXT,
+            )
+        });
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5 - 8.0,
+        );
+        ui.painter().galley(pos, galley, TEXT);
+        let text_w = (width - 14.0).max(24.0);
+        let mut job = egui::text::LayoutJob::simple(
+            label.to_string(),
+            egui::FontId::proportional(10.5),
+            theme::with_alpha(TEXT, 0.85),
+            text_w,
+        );
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        job.halign = egui::Align::Center;
+        let galley = ui.ctx().fonts(|fonts| fonts.layout_job(job));
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.bottom() - galley.size().y - 5.0,
+        );
+        ui.painter().galley(pos, galley, TEXT);
+    }
     response.on_hover_text(label)
 }
 
@@ -980,6 +1036,7 @@ fn save_shortcut(app: &mut RemoteApp) {
     app.new_label.clear();
     app.new_package.clear();
     app.new_activity.clear();
+    app.request_icons();
     app.persist();
 }
 
@@ -995,6 +1052,7 @@ fn add_all_synced(app: &mut RemoteApp) {
         }
     }
     app.persist();
+    app.request_icons();
 }
 
 impl RemoteApp {
