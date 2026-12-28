@@ -56,6 +56,13 @@ struct WindowAnim {
     to_pos: Pos2,
 }
 
+#[derive(Clone, Copy)]
+enum ModeSwitch {
+    Idle,
+    ApplyChrome { to_mini: bool },
+    FadeIn { started: Instant },
+}
+
 struct HoldRepeat {
     code: i32,
     name: String,
@@ -102,6 +109,8 @@ pub struct RemoteApp {
     pub mini_collapsed: bool,
     last_hover: Instant,
     window_anim: Option<WindowAnim>,
+    mode_switch: ModeSwitch,
+    pub transition_alpha: f32,
     full_geom: Option<(Pos2, Vec2)>,
     chrome_mini: bool,
     hold: Option<HoldRepeat>,
@@ -204,6 +213,8 @@ impl RemoteApp {
             mini_collapsed: matches!(opts.view, ShotView::MiniTab),
             last_hover: Instant::now(),
             window_anim: None,
+            mode_switch: ModeSwitch::Idle,
+            transition_alpha: 1.0,
             full_geom: None,
             chrome_mini: false,
             hold: None,
@@ -576,53 +587,28 @@ impl RemoteApp {
     }
 
     pub fn set_mini(&mut self, ctx: &egui::Context, mini: bool) {
-        if self.mini == mini {
+        if self.mini == mini || !matches!(self.mode_switch, ModeSwitch::Idle) {
             return;
         }
-        let current_size = ctx.input(|i| {
-            i.viewport()
-                .inner_rect
-                .map(|r| r.size())
-                .unwrap_or(Vec2::new(412.0, 700.0))
-        });
-        let current_pos = ctx.input(|i| {
-            i.viewport()
-                .outer_rect
-                .map(|r| r.min)
-                .unwrap_or(Pos2::new(self.cfg.mini.x, self.cfg.mini.y))
-        });
         if mini {
+            let current_size = ctx.input(|i| {
+                i.viewport()
+                    .inner_rect
+                    .map(|r| r.size())
+                    .unwrap_or(Vec2::new(412.0, 680.0))
+            });
+            let current_pos = ctx.input(|i| {
+                i.viewport()
+                    .outer_rect
+                    .map(|r| r.min)
+                    .unwrap_or(Pos2::new(self.cfg.mini.x, self.cfg.mini.y))
+            });
             self.full_geom = Some((current_pos, current_size));
-            self.mini = true;
-            self.mini_collapsed = false;
-            self.cfg.mini.collapsed = false;
-            self.apply_mini_chrome(ctx, true);
-            let target = self.mini_target(ctx);
-            self.window_anim = Some(WindowAnim {
-                started: Instant::now(),
-                duration: 0.42,
-                from_size: current_size,
-                to_size: Vec2::new(target.0.w, target.0.h),
-                from_pos: current_pos,
-                to_pos: Pos2::new(target.1.x, target.1.y),
-            });
-        } else {
-            self.mini = false;
-            self.mini_collapsed = false;
-            let (pos, size) = self
-                .full_geom
-                .unwrap_or((Pos2::new(80.0, 40.0), Vec2::new(412.0, 680.0)));
-            self.apply_mini_chrome(ctx, false);
-            self.window_anim = Some(WindowAnim {
-                started: Instant::now(),
-                duration: 0.42,
-                from_size: current_size,
-                to_size: size,
-                from_pos: current_pos,
-                to_pos: pos,
-            });
         }
-        self.persist();
+        // Switch immediately and resize in view. A short opacity dip keeps the
+        // change readable without blanking the window.
+        self.mode_switch = ModeSwitch::ApplyChrome { to_mini: mini };
+        self.transition_alpha = 1.0;
         ctx.request_repaint();
     }
 
@@ -639,17 +625,20 @@ impl RemoteApp {
         } else {
             egui::WindowLevel::Normal
         }));
-        if mini {
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(20.0, 20.0)));
-        } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 620.0)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        // Keep the minimum small until a full-size resize finishes. Raising it
+        // early makes Windows clamp the window and skip the animation.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(20.0, 20.0)));
+        if !mini {
             set_window_opacity(ctx, 255);
             self.last_opacity = 255;
         }
     }
 
     fn monitor(&self, ctx: &egui::Context) -> Monitor {
+        #[cfg(windows)]
+        if let Some(area) = windows_work_area(ctx) {
+            return area;
+        }
         let size = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(Vec2::new(1024.0, 768.0));
@@ -693,6 +682,132 @@ impl RemoteApp {
         self.persist();
     }
 
+    fn tick_mode_switch(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        match self.mode_switch {
+            ModeSwitch::Idle => {
+                if let Some(anim) = &self.window_anim {
+                    let t = dock::ease_out_cubic(anim.started.elapsed().as_secs_f32() / anim.duration);
+                    self.apply_anim_frame(ctx, frame, anim, t);
+                    if t >= 1.0 {
+                        self.window_anim = None;
+                        if !self.mini {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 560.0)));
+                        }
+                    } else {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            ModeSwitch::ApplyChrome { to_mini } => {
+                self.mini = to_mini;
+                self.mini_collapsed = false;
+                self.cfg.mini.collapsed = false;
+                self.apply_mini_chrome(ctx, to_mini);
+                set_window_borderless(frame, to_mini);
+                set_window_topmost(frame, to_mini);
+                if !to_mini {
+                    set_window_opacity_from_frame(frame, 255);
+                    self.last_opacity = 255;
+                }
+                let current_size = ctx.input(|i| {
+                    i.viewport()
+                        .inner_rect
+                        .map(|r| r.size())
+                        .unwrap_or(if to_mini {
+                            Vec2::new(412.0, 680.0)
+                        } else {
+                            Vec2::new(260.0, 360.0)
+                        })
+                });
+                let current_pos = ctx.input(|i| {
+                    i.viewport()
+                        .outer_rect
+                        .map(|r| r.min)
+                        .unwrap_or(Pos2::new(80.0, 40.0))
+                });
+                let (to_pos, to_size) = if to_mini {
+                    let target = self.mini_target(ctx);
+                    (
+                        Pos2::new(target.1.x, target.1.y),
+                        Vec2::new(target.0.w, target.0.h),
+                    )
+                } else {
+                    self.full_geom
+                        .unwrap_or((Pos2::new(80.0, 40.0), Vec2::new(412.0, 680.0)))
+                };
+                self.window_anim = Some(WindowAnim {
+                    started: Instant::now(),
+                    duration: 1.25,
+                    from_size: current_size,
+                    to_size,
+                    from_pos: current_pos,
+                    to_pos,
+                });
+                self.mode_switch = ModeSwitch::FadeIn {
+                    started: Instant::now(),
+                };
+                self.persist();
+                ctx.request_repaint();
+            }
+            ModeSwitch::FadeIn { started } => {
+                if let Some(anim) = &self.window_anim {
+                    let t = dock::ease_out_cubic(anim.started.elapsed().as_secs_f32() / anim.duration);
+                    self.apply_anim_frame(ctx, frame, anim, t);
+                    if t >= 1.0 {
+                        self.window_anim = None;
+                        if !self.mini {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 560.0)));
+                        }
+                    }
+                }
+                let t = (started.elapsed().as_secs_f32() / 1.25).clamp(0.0, 1.0);
+                // Dip, then recover, while the window is still resizing.
+                self.transition_alpha = if t < 0.35 {
+                    1.0 - 0.55 * (t / 0.35)
+                } else {
+                    0.45 + 0.55 * ((t - 0.35) / 0.65)
+                };
+                ctx.request_repaint();
+                if t >= 1.0 && self.window_anim.is_none() {
+                    self.transition_alpha = 1.0;
+                    self.mode_switch = ModeSwitch::Idle;
+                }
+            }
+        }
+    }
+
+    fn apply_anim_frame(
+        &self,
+        ctx: &egui::Context,
+        frame: &eframe::Frame,
+        anim: &WindowAnim,
+        t: f32,
+    ) {
+        let size = Vec2::new(
+            dock::lerp(anim.from_size.x, anim.to_size.x, t),
+            dock::lerp(anim.from_size.y, anim.to_size.y, t),
+        );
+        let pos = Point {
+            x: dock::lerp(anim.from_pos.x, anim.to_pos.x, t),
+            y: dock::lerp(anim.from_pos.y, anim.to_pos.y, t),
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(pos.x, pos.y)));
+        if self.mini {
+            place_window(
+                frame,
+                ctx,
+                pos,
+                Size {
+                    w: size.x,
+                    h: size.y,
+                },
+                true,
+            );
+            set_window_borderless(frame, true);
+        }
+    }
+
     fn tick_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if !self.pending_view_applied && self.frames >= 2 {
             self.pending_view_applied = true;
@@ -701,29 +816,16 @@ impl RemoteApp {
                 let (size, pos) = self.mini_target(ctx);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.w, size.h)));
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(pos.x, pos.y)));
+                place_window(frame, ctx, pos, size, true);
+                set_window_borderless(frame, true);
             }
         }
 
-        if let Some(anim) = &self.window_anim {
-            let t = dock::ease_out_cubic(anim.started.elapsed().as_secs_f32() / anim.duration);
-            let size = Vec2::new(
-                dock::lerp(anim.from_size.x, anim.to_size.x, t),
-                dock::lerp(anim.from_size.y, anim.to_size.y, t),
-            );
-            let pos = Pos2::new(
-                dock::lerp(anim.from_pos.x, anim.to_pos.x, t),
-                dock::lerp(anim.from_pos.y, anim.to_pos.y, t),
-            );
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-            ctx.request_repaint();
-            if t >= 1.0 {
-                self.window_anim = None;
-            }
-        }
+        self.tick_mode_switch(ctx, frame);
 
-        if self.mini {
-            let hovered = ctx.input(|i| i.pointer.hover_pos().is_some() || i.focused);
+        if self.mini && matches!(self.mode_switch, ModeSwitch::Idle) && self.window_anim.is_none() {
+            set_window_borderless(frame, true);
+            let hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
             if hovered {
                 self.last_hover = Instant::now();
                 if self.mini_collapsed && !self.demo {
@@ -735,17 +837,23 @@ impl RemoteApp {
             }
             let idle = self.last_hover.elapsed() > Duration::from_millis(1400);
             let want_fade = self.cfg.mini.fade_idle && idle && !hovered && self.screenshot_path.is_none();
-            let opacity = if want_fade { 92 } else { 255 };
-            if opacity != self.last_opacity {
-                set_window_opacity_from_frame(frame, opacity);
-                self.last_opacity = opacity;
+            let target = if want_fade { 108 } else { 255 };
+            if self.last_opacity != target {
+                let step = if target > self.last_opacity { 18 } else { 10 };
+                self.last_opacity = if target > self.last_opacity {
+                    self.last_opacity.saturating_add(step).min(target)
+                } else {
+                    self.last_opacity.saturating_sub(step).max(target)
+                };
+                set_window_opacity_from_frame(frame, self.last_opacity);
+                ctx.request_repaint();
             }
             if self.cfg.mini.fade_idle && self.screenshot_path.is_none() {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
 
             // Persist position after the user moves the window.
-            if self.window_anim.is_none() {
+            if self.window_anim.is_none() && matches!(self.mode_switch, ModeSwitch::Idle) {
                 if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
                     let moved = (rect.min.x - self.cfg.mini.x).abs() > 1.0
                         || (rect.min.y - self.cfg.mini.y).abs() > 1.0;
@@ -879,6 +987,9 @@ impl eframe::App for RemoteApp {
         }
 
         let mut text_focused_now = false;
+        if self.transition_alpha < 0.999 {
+            // Drawn below; opacity is applied inside the panels.
+        }
         if self.mini {
             crate::ui::draw_mini(self, ctx, &mut text_focused_now);
         } else {
@@ -892,7 +1003,7 @@ impl eframe::App for RemoteApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.mini {
+        if self.mini || self.chrome_mini {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             crate::theme::BG.to_normalized_gamma_f32()
@@ -928,6 +1039,160 @@ fn save_screenshot(path: &std::path::Path, img: &egui::ColorImage) {
 }
 
 fn set_window_opacity(_ctx: &egui::Context, _alpha: u8) {}
+
+fn set_window_topmost(frame: &eframe::Frame, topmost: bool) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                unsafe {
+                    let insert = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                    SetWindowPos(
+                        h.hwnd.get() as isize as HWND,
+                        insert,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (frame, topmost);
+    }
+}
+
+fn set_window_borderless(frame: &eframe::Frame, borderless: bool) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                set_hwnd_borderless(h.hwnd.get() as isize, borderless);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (frame, borderless);
+    }
+}
+
+#[cfg(windows)]
+fn set_hwnd_borderless(hwnd: isize, borderless: bool) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    };
+    unsafe {
+        let hwnd = hwnd as HWND;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let next = if borderless {
+            (style & !(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
+                | WS_POPUP
+                | WS_VISIBLE
+        } else {
+            (style & !WS_POPUP) | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_VISIBLE
+        };
+        if next != style {
+            SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+            SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn place_window(
+    frame: &eframe::Frame,
+    ctx: &egui::Context,
+    pos: crate::dock::Point,
+    size: crate::dock::Size,
+    topmost: bool,
+) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                let ppp = ctx.pixels_per_point();
+                set_hwnd_rect(
+                    h.hwnd.get() as isize,
+                    (pos.x * ppp).round() as i32,
+                    (pos.y * ppp).round() as i32,
+                    (size.w * ppp).round() as i32,
+                    (size.h * ppp).round() as i32,
+                    topmost,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (frame, ctx, pos, size, topmost);
+    }
+}
+
+#[cfg(windows)]
+fn windows_work_area(ctx: &egui::Context) -> Option<crate::dock::Monitor> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+    unsafe {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut _ as *mut _, 0) == 0 {
+            return None;
+        }
+        let ppp = ctx.pixels_per_point().max(0.1);
+        Some(crate::dock::Monitor {
+            x: rect.left as f32 / ppp,
+            y: rect.top as f32 / ppp,
+            w: (rect.right - rect.left) as f32 / ppp,
+            h: (rect.bottom - rect.top) as f32 / ppp,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn set_hwnd_rect(hwnd: isize, x: i32, y: i32, w: i32, h: i32, topmost: bool) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+    };
+    unsafe {
+        let insert = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        SetWindowPos(
+            hwnd as HWND,
+            insert,
+            x,
+            y,
+            w.max(20),
+            h.max(20),
+            SWP_NOACTIVATE,
+        );
+    }
+}
 
 fn set_window_opacity_from_frame(frame: &eframe::Frame, alpha: u8) {
     #[cfg(windows)]
