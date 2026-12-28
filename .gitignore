@@ -14,3 +14,17 @@ firestick-remote.json
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Craft Anything project state (local only, not part of the app)
+/transcript.json
+/build-activity.log
+/craft.json
+/feed.json
+/usage.json
+/capture/
+/checks/
+/inbox/
+/investigation.cany/
+/pinned/
+/reference/
+*.log
