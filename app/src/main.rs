@@ -67,6 +67,9 @@ fn main() -> eframe::Result<()> {
             ShotView::MiniTab => (48.0, 128.0),
             _ => (260.0, 360.0),
         }
+    } else if screenshot_mode {
+        // Taller so README shots include the full app grid.
+        (412.0, 1060.0)
     } else {
         (412.0, 680.0)
     };

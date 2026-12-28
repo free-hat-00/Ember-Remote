@@ -135,6 +135,27 @@ impl RemoteApp {
             c.host_port = "192.168.1.50:5555".into();
             c.device_name = "Living Room".into();
             c.selected_serial = "192.168.1.50:5555".into();
+            // Screenshot/demo tiles: apps whose real icons are commonly
+            // already in the local cache, so shots show real artwork.
+            let mk = |label: &str, package: &str| crate::config::Shortcut {
+                label: label.into(),
+                package: package.into(),
+                activity: String::new(),
+            };
+            c.shortcuts = vec![
+                mk("SmartTube", "org.smarttube.stable"),
+                mk("TiviMate", "ar.tvplayer.tv"),
+                mk("Plex", "com.plexapp.android"),
+                mk("imdTV", "org.imdtv.iptvtv"),
+                mk("Finally", "com.watchfinally.app"),
+                mk("BYUtv", "org.byutv.android"),
+                mk("Windscribe", "com.windscribe.vpn"),
+                crate::config::Shortcut {
+                    label: "Settings".into(),
+                    package: "com.amazon.tv.settings.v2".into(),
+                    activity: "com.amazon.tv.launcher/.ui.SettingsActivity".into(),
+                },
+            ];
             c
         } else {
             config::load_config()
@@ -156,7 +177,8 @@ impl RemoteApp {
 
         // Real app icons already cached from a previous session.
         let mut icon_textures: HashMap<String, egui::TextureHandle> = HashMap::new();
-        if !opts.demo {
+        {
+            // Also in demo/screenshot mode: cached icons make shots real.
             for sc in &cfg.shortcuts {
                 if let Some(img) = crate::app_icons::load_cached(&sc.package) {
                     icon_textures.insert(
