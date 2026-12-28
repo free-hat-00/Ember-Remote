@@ -318,17 +318,6 @@ fn remote_body(app: &mut RemoteApp, ui: &mut egui::Ui) {
         key_btn(app, ui, "search", Icon::Search, "Search", theme::BTN, Vec2::splat(btn), keys::SEARCH);
     });
     ui.add_space(10.0);
-    let row2_w = btn * 5.0 + gap * 4.0;
-    ui.horizontal(|ui| {
-        ui.add_space(((w - row2_w) * 0.5).max(0.0));
-        ui.spacing_mut().item_spacing.x = gap;
-        hold_btn(app, ui, "voldown", Icon::VolDown, "Volume down", theme::BTN, Vec2::splat(btn), keys::VOLUME_DOWN);
-        key_btn(app, ui, "mute", Icon::Mute, "Mute", theme::BTN, Vec2::splat(btn), keys::MUTE);
-        hold_btn(app, ui, "volup", Icon::VolUp, "Volume up", theme::BTN, Vec2::splat(btn), keys::VOLUME_UP);
-        key_btn(app, ui, "chdn", Icon::ChannelDown, "Channel down", theme::BTN, Vec2::splat(btn), keys::CHANNEL_DOWN);
-        key_btn(app, ui, "chup", Icon::ChannelUp, "Channel up", theme::BTN, Vec2::splat(btn), keys::CHANNEL_UP);
-    });
-    ui.add_space(10.0);
     let row3_w = btn * 4.0 + gap * 3.0;
     ui.horizontal(|ui| {
         ui.add_space(((w - row3_w) * 0.5).max(0.0));
@@ -376,6 +365,8 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
             for row in cells.chunks(cols) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
+                    let grid_w = cols as f32 * tile_w + (cols - 1) as f32 * gap;
+                    ui.add_space(((row_w - grid_w) * 0.5).max(0.0));
                     for cell in row {
                         match cell {
                             Some(idx) => {
@@ -424,7 +415,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                                 let add = widgets::remote_button(
                                     ui,
                                     "tile_add",
-                                    Vec2::new(52.0, 52.0),
+                                    Vec2::new(tile_w, 56.0),
                                     ButtonStyle::icon(Icon::Plus, theme::BTN),
                                 );
                                 if add.on_hover_text("Add a shortcut").clicked() {

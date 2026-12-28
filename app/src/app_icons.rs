@@ -178,11 +178,35 @@ pub fn extract_icon_png(apk_bytes: &[u8]) -> Option<Vec<u8>> {
             Some((f.name().to_string(), f.size()))
         })
         .collect();
-    let best = best_icon_entry(&entries)?.to_string();
-    let mut file = archive.by_name(&best).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    normalize_icon_png(&bytes)
+    if let Some(best) = best_icon_entry(&entries) {
+        let best = best.to_string();
+        if let Ok(mut file) = archive.by_name(&best) {
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).is_ok() {
+                if let Some(png) = normalize_icon_png(&bytes) {
+                    return Some(png);
+                }
+            }
+        }
+    }
+    // Obfuscated resource names: resolve through resources.arsc.
+    let arsc = {
+        let mut file = archive.by_name("resources.arsc").ok()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        bytes
+    };
+    for (_, path) in arsc_icon_candidates(&arsc) {
+        if let Ok(mut file) = archive.by_name(&path) {
+            let mut bytes = Vec::new();
+            if file.read_to_end(&mut bytes).is_ok() {
+                if let Some(png) = normalize_icon_png(&bytes) {
+                    return Some(png);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Decode any supported icon image, shrink to at most 192px, re-encode PNG.
@@ -292,4 +316,250 @@ mod tests {
         let icon = extract_icon_png(&zip_bytes.into_inner()).expect("icon extracted");
         assert_eq!(&icon[..8], b"\x89PNG\r\n\x1a\n");
     }
+}
+
+/// One icon candidate resolved through resources.arsc: (score, zip entry).
+/// Modern APKs obfuscate resource file names (res/D2.png), so filename
+/// scoring finds nothing; the resource *key* names (ic_launcher, app_icon)
+/// survive in resources.arsc and map to the real entry paths.
+pub fn arsc_icon_candidates(arsc: &[u8]) -> Vec<(i32, String)> {
+    let mut out = Vec::new();
+    let Some(global) = parse_string_pool(arsc, header_size(arsc)) else {
+        return out;
+    };
+    let total = read_u32(arsc, 4).unwrap_or(0) as usize;
+    let mut off = header_size(arsc);
+    // Skip global string pool chunk.
+    off += read_u32(arsc, off + 4).unwrap_or(0) as usize;
+    while off + 8 <= total.min(arsc.len()) {
+        let chunk_type = read_u16(arsc, off).unwrap_or(0);
+        let chunk_header = read_u16(arsc, off + 2).unwrap_or(0) as usize;
+        let chunk_size = read_u32(arsc, off + 4).unwrap_or(0) as usize;
+        if chunk_size == 0 {
+            break;
+        }
+        if chunk_type == 0x0200 {
+            parse_package(arsc, off, chunk_header, chunk_size, &global, &mut out);
+        }
+        off += chunk_size;
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.dedup_by(|a, b| a.1 == b.1);
+    out
+}
+
+fn parse_package(
+    data: &[u8],
+    off: usize,
+    header: usize,
+    size: usize,
+    global: &[String],
+    out: &mut Vec<(i32, String)>,
+) {
+    // ResTable_package: header(8) id(4) name(256) typeStrings(4)
+    // lastPublicType(4) keyStrings(4) ...
+    let Some(type_off) = read_u32(data, off + 268).map(|v| off + v as usize) else {
+        return;
+    };
+    let Some(key_off) = read_u32(data, off + 276).map(|v| off + v as usize) else {
+        return;
+    };
+    let (Some(types), Some(keys)) = (
+        parse_string_pool(data, type_off),
+        parse_string_pool(data, key_off),
+    ) else {
+        return;
+    };
+    let mut poff = off + header;
+    let pend = (off + size).min(data.len());
+    while poff + 8 <= pend {
+        let ptype = read_u16(data, poff).unwrap_or(0);
+        let pheader = read_u16(data, poff + 2).unwrap_or(0) as usize;
+        let psize = read_u32(data, poff + 4).unwrap_or(0) as usize;
+        if psize == 0 {
+            break;
+        }
+        if ptype == 0x0201 {
+            parse_type_chunk(data, poff, pheader, &types, &keys, global, out);
+        }
+        poff += psize;
+    }
+}
+
+fn parse_type_chunk(
+    data: &[u8],
+    off: usize,
+    header: usize,
+    types: &[String],
+    keys: &[String],
+    global: &[String],
+    out: &mut Vec<(i32, String)>,
+) {
+    // ResTable_type: header(8) id(1) flags(1) reserved(2) entryCount(4)
+    // entriesStart(4) config...
+    let Some(&type_id) = data.get(off + 8) else { return };
+    let Some(type_name) = types.get(type_id.saturating_sub(1) as usize) else {
+        return;
+    };
+    if type_name != "mipmap" && type_name != "drawable" {
+        return;
+    }
+    let entry_count = read_u32(data, off + 12).unwrap_or(0) as usize;
+    let entries_start = read_u32(data, off + 16).unwrap_or(0) as usize;
+    let density = read_u16(data, off + 20 + 14).unwrap_or(0);
+    for i in 0..entry_count {
+        let Some(entry_off) = read_u32(data, off + header + i * 4) else {
+            continue;
+        };
+        if entry_off == 0xffff_ffff {
+            continue;
+        }
+        let eo = off + entries_start + entry_off as usize;
+        let Some(entry_size) = read_u16(data, eo).map(|v| v as usize) else {
+            continue;
+        };
+        let flags = read_u16(data, eo + 2).unwrap_or(0);
+        if flags & 0x0001 != 0 {
+            continue; // complex entry (bag), not a file
+        }
+        let key_idx = read_u32(data, eo + 4).unwrap_or(0) as usize;
+        let Some(key) = keys.get(key_idx) else { continue };
+        let vo = eo + entry_size;
+        let data_type = data.get(vo + 3).copied().unwrap_or(0);
+        if data_type != 0x03 {
+            continue; // not a string (file path)
+        }
+        let value_idx = read_u32(data, vo + 4).unwrap_or(0) as usize;
+        let Some(path) = global.get(value_idx) else {
+            continue;
+        };
+        let lower_path = path.to_lowercase();
+        if !(lower_path.ends_with(".png") || lower_path.ends_with(".webp")) {
+            continue;
+        }
+        if let Some(score) = score_resource_key(type_name, key, density) {
+            out.push((score, path.clone()));
+        }
+    }
+}
+
+/// Score a resource key name as the app's launcher icon.
+fn score_resource_key(type_name: &str, key: &str, density: u16) -> Option<i32> {
+    let k = key.to_lowercase();
+    for bad in [
+        "notification",
+        "splash",
+        "background",
+        "foreground",
+        "round",
+        "_bak",
+        "alt",
+        "exo_",
+        "abc_",
+        "mtrl_",
+        "design_",
+    ] {
+        if k.contains(bad) {
+            return None;
+        }
+    }
+    let mut score = match k.as_str() {
+        "ic_launcher" => 200,
+        "app_icon" => 190,
+        "launcher_icon" => 185,
+        "app_banner" => 120,
+        "banner" => 110,
+        _ if k.contains("launcher") && k.contains("icon") => 170,
+        _ if k == "icon" => 150,
+        _ => return None,
+    };
+    if type_name == "mipmap" {
+        score += 30;
+    }
+    // Prefer the densest raster variant; 0xffff = nodpi.
+    score += match density {
+        640 => 24,
+        480 => 20,
+        320 => 15,
+        240 => 10,
+        160 => 5,
+        0xffff => 12,
+        _ => 0,
+    };
+    Some(score)
+}
+
+fn header_size(data: &[u8]) -> usize {
+    read_u16(data, 2).unwrap_or(0) as usize
+}
+
+fn read_u16(data: &[u8], off: usize) -> Option<u16> {
+    data.get(off..off + 2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn read_u32(data: &[u8], off: usize) -> Option<u32> {
+    data.get(off..off + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Parse a ResStringPool chunk at `off`.
+fn parse_string_pool(data: &[u8], off: usize) -> Option<Vec<String>> {
+    let header = read_u16(data, off + 2)? as usize;
+    let count = read_u32(data, off + 8)? as usize;
+    let flags = read_u32(data, off + 16)?;
+    let strings_start = read_u32(data, off + 20)? as usize;
+    let utf8 = flags & 0x100 != 0;
+    let mut out = Vec::with_capacity(count.min(1_000_000));
+    for i in 0..count {
+        let rel = read_u32(data, off + header + i * 4)? as usize;
+        let so = off + strings_start + rel;
+        out.push(if utf8 {
+            parse_utf8_string(data, so)
+        } else {
+            parse_utf16_string(data, so)
+        });
+    }
+    Some(out)
+}
+
+fn parse_utf8_string(data: &[u8], mut p: usize) -> String {
+    // Two var-lengths: UTF-16 length, then UTF-8 byte length.
+    let skip_len = |data: &[u8], p: &mut usize| -> usize {
+        let Some(&b) = data.get(*p) else { return 0 };
+        *p += 1;
+        if b & 0x80 != 0 {
+            let Some(&b2) = data.get(*p) else { return 0 };
+            *p += 1;
+            (((b & 0x7f) as usize) << 8) | b2 as usize
+        } else {
+            b as usize
+        }
+    };
+    let _ = skip_len(data, &mut p);
+    let len = skip_len(data, &mut p);
+    let end = (p + len).min(data.len());
+    String::from_utf8_lossy(&data[p.min(end)..end]).into_owned()
+}
+
+fn parse_utf16_string(data: &[u8], mut p: usize) -> String {
+    let Some(first) = read_u16(data, p) else {
+        return String::new();
+    };
+    p += 2;
+    let len = if first & 0x8000 != 0 {
+        let second = read_u16(data, p).unwrap_or(0);
+        p += 2;
+        (((first & 0x7fff) as usize) << 16) | second as usize
+    } else {
+        first as usize
+    };
+    let mut units = Vec::with_capacity(len.min(100_000));
+    for i in 0..len {
+        match read_u16(data, p + i * 2) {
+            Some(u) => units.push(u),
+            None => break,
+        }
+    }
+    String::from_utf16_lossy(&units)
 }

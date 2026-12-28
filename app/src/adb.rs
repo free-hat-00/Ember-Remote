@@ -747,11 +747,48 @@ fn fetch_one_icon(adb: &Path, serial: &str, package: &str) -> Result<(), String>
         // before interpolating into a shell command.
         if !apk
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '='))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '=' | '~' | '+'))
         {
             continue;
         }
-        // Fast path: list + stream the icon entry on-device.
+        // Fast path 1: stream resources.arsc, resolve the icon entry
+        // (modern APKs obfuscate resource file names), stream just it.
+        let (ok, arsc, _) = run_adb_bytes(
+            adb,
+            &[
+                "-s".into(),
+                serial.to_string(),
+                "exec-out".into(),
+                "unzip".into(),
+                "-p".into(),
+                apk.clone(),
+                "resources.arsc".into(),
+            ],
+        );
+        if ok && arsc.len() > 16 {
+            for (_, entry) in crate::app_icons::arsc_icon_candidates(&arsc) {
+                let (ok, bytes, _) = run_adb_bytes(
+                    adb,
+                    &[
+                        "-s".into(),
+                        serial.to_string(),
+                        "exec-out".into(),
+                        "unzip".into(),
+                        "-p".into(),
+                        apk.clone(),
+                        entry,
+                    ],
+                );
+                if ok {
+                    if let Some(png) = crate::app_icons::normalize_icon_png(&bytes) {
+                        if crate::app_icons::store_cached(package, &png).is_some() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        // Fast path 2: list + stream the icon entry by filename.
         let (ok, listing) = adb_shell(adb, serial, &format!("unzip -l '{apk}'"));
         if ok {
             let entries = app_icons::parse_unzip_list(&listing);
