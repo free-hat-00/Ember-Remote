@@ -529,6 +529,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                     ui.label(RichText::new("Mini favorites").size(12.0).color(MUTED));
                     fav_picker(app, ui, 0);
                     fav_picker(app, ui, 1);
+                    fav_picker(app, ui, 2);
                 });
             }
         });
@@ -543,7 +544,7 @@ fn fav_picker(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize) {
         .unwrap_or_else(|| "None".into());
     egui::ComboBox::from_id_salt(format!("fav{slot}"))
         .selected_text(current)
-        .width(110.0)
+        .width(96.0)
         .show_ui(ui, |ui| {
             for (i, sc) in app.cfg.shortcuts.iter().enumerate() {
                 if ui
@@ -747,10 +748,15 @@ fn draw_mini_vertical(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
             let hit = widgets::dpad(ui, 148.0);
             apply_dpad(app, hit);
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
-            mini_fav(app, ui, 0);
-            mini_fav(app, ui, 1);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let fav = 64.0;
+            let row_w = fav * 3.0 + 16.0;
+            ui.add_space(((ui.available_width() - row_w) * 0.5).max(0.0));
+            mini_fav(app, ui, 0, fav);
+            mini_fav(app, ui, 1, fav);
+            mini_fav(app, ui, 2, fav);
         });
     });
 }
@@ -789,26 +795,30 @@ fn draw_mini_bar(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
                         app.collapse_mini(ui.ctx(), true);
                     }
                 });
-                mini_fav(app, ui, 0);
-                mini_fav(app, ui, 1);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    mini_fav(app, ui, 0, 46.0);
+                    mini_fav(app, ui, 1, 46.0);
+                    mini_fav(app, ui, 2, 46.0);
+                });
             });
         });
     });
 }
 
-fn mini_fav(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize) {
+fn mini_fav(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize, size: f32) {
     let idx = app.cfg.mini.favorites[slot];
     if let Some(sc) = app.cfg.shortcuts.get(idx).cloned() {
         if let Some(tex) = app.icon_texture(&sc.package) {
             let (rect, resp) =
-                ui.allocate_exact_size(Vec2::new(72.0, 34.0), egui::Sense::click());
+                ui.allocate_exact_size(Vec2::splat(size), egui::Sense::click());
             ui.painter().rect(
                 rect,
                 10.0,
                 theme::tile_color(idx),
                 Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.16)),
             );
-            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.7));
             ui.painter().image(
                 tex,
                 icon_rect,
@@ -823,7 +833,7 @@ fn mini_fav(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize) {
         let resp = widgets::remote_button(
             ui,
             format!("mfav{slot}"),
-            Vec2::new(72.0, 34.0),
+            Vec2::splat(size),
             ButtonStyle {
                 fill: theme::tile_color(idx),
                 icon: None,

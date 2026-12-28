@@ -45,8 +45,8 @@ pub struct MiniPrefs {
     pub fade_idle: bool,
     #[serde(default = "default_true")]
     pub snap: bool,
-    #[serde(default)]
-    pub favorites: [usize; 2],
+    #[serde(default, deserialize_with = "deserialize_favorites")]
+    pub favorites: [usize; 3],
 }
 
 impl Default for MiniPrefs {
@@ -58,9 +58,22 @@ impl Default for MiniPrefs {
             collapsed: false,
             fade_idle: true,
             snap: true,
-            favorites: [0, 1],
+            favorites: [0, 1, 2],
         }
     }
+}
+
+/// Accept the old 2-favorite array as well as the current 3.
+fn deserialize_favorites<'de, D>(deserializer: D) -> Result<[usize; 3], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<usize>::deserialize(deserializer)?;
+    Ok([
+        values.first().copied().unwrap_or(0),
+        values.get(1).copied().unwrap_or(1),
+        values.get(2).copied().unwrap_or(2),
+    ])
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,11 +194,10 @@ pub fn load_config_from(path: &Path) -> Config {
             if cfg.shortcuts.is_empty() {
                 cfg.shortcuts = default_shortcuts();
             }
-            if cfg.mini.favorites[0] >= cfg.shortcuts.len() {
-                cfg.mini.favorites[0] = 0;
-            }
-            if cfg.mini.favorites[1] >= cfg.shortcuts.len() {
-                cfg.mini.favorites[1] = cfg.shortcuts.len().saturating_sub(1).min(1);
+            for (slot, fav) in cfg.mini.favorites.iter_mut().enumerate() {
+                if *fav >= cfg.shortcuts.len() {
+                    *fav = slot.min(cfg.shortcuts.len().saturating_sub(1));
+                }
             }
             return cfg;
         }
