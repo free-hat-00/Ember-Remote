@@ -9,6 +9,12 @@ A Windows desktop remote for Amazon Fire TV / Firestick. It talks to the stick o
   <img src="docs/screenshot-mini.png" width="260" alt="Ember mini mode">
 </p>
 
+On the desktop — full remote and mini dock:
+
+![Ember on the desktop](docs/desktop-ember-full.jpg)
+
+![Ember mini dock on the desktop](docs/desktop-ember-mini.jpg)
+
 ## Build and run on Windows
 
 1. Install [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools (MSVC).
