@@ -70,7 +70,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([w, h])
-        .with_min_inner_size(if start_mini { [20.0, 20.0] } else { [380.0, 560.0] })
+        .with_min_inner_size(if start_mini { [20.0, 20.0] } else { [320.0, 480.0] })
         .with_title("Firestick Remote")
         .with_transparent(start_mini)
         .with_decorations(!start_mini);

@@ -19,8 +19,10 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
             if app.scroll_apps {
                 scroll = scroll.vertical_scroll_offset(360.0);
             }
+            let content_w = ui.available_width();
             scroll.show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_max_width(content_w);
+                    ui.set_width(content_w);
                     header(app, ui);
                     ui.add_space(8.0);
                     now_playing_strip(app, ui);
@@ -200,18 +202,44 @@ fn now_playing_strip(app: &RemoteApp, ui: &mut egui::Ui) {
         .rounding(12.0)
         .inner_margin(egui::Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("NOW").size(10.0).color(ACCENT).strong());
                 if app.now_playing.title.is_empty() {
-                    ui.label(RichText::new("Nothing reported yet").color(MUTED).size(12.5));
-                } else {
-                    ui.label(RichText::new(&app.now_playing.title).strong().size(13.0).color(TEXT));
-                    if !app.now_playing.app.is_empty() {
-                        ui.label(RichText::new(format!("· {}", app.now_playing.app)).color(MUTED).size(12.0));
-                    }
-                    if !app.now_playing.state.is_empty() {
-                        ui.label(RichText::new(&app.now_playing.state).color(OK).size(12.0));
-                    }
+                    ui.label(RichText::new("Nothing playing").color(MUTED).size(12.5));
+                    return;
+                }
+                let state = app.now_playing.state.as_str();
+                let app_name = app.now_playing.app.as_str();
+                let reserve = if state.is_empty() { 8.0 } else { 64.0 }
+                    + if app_name.is_empty() { 0.0 } else { 78.0 };
+                let title_w = (ui.available_width() - reserve).max(48.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(title_w, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(title_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&app.now_playing.title)
+                                    .strong()
+                                    .size(13.0)
+                                    .color(TEXT),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&app.now_playing.title);
+                    },
+                );
+                if !app_name.is_empty() {
+                    ui.label(
+                        RichText::new(app_name)
+                            .color(MUTED)
+                            .size(12.0),
+                    );
+                }
+                if !state.is_empty() {
+                    ui.label(RichText::new(state).color(OK).size(12.0));
                 }
             });
         });
@@ -226,7 +254,7 @@ fn remote_body(app: &mut RemoteApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let w = ui.available_width();
             let gap = 8.0;
-            let col = ((w - gap * 4.0) / 5.0).max(52.0);
+            let col = ((w - gap * 4.0) / 5.0).max(36.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 key_btn(app, ui, "power", Icon::Power, "Power", POWER, Vec2::new(col, 52.0), keys::POWER);
@@ -241,7 +269,7 @@ fn remote_body(app: &mut RemoteApp, ui: &mut egui::Ui) {
                 apply_dpad(app, hit);
             });
             ui.add_space(8.0);
-            let third = ((w - gap * 2.0) / 3.0).max(70.0);
+            let third = ((w - gap * 2.0) / 3.0).max(48.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 hold_btn(app, ui, "voldown", Icon::VolDown, "Vol −", theme::BTN, Vec2::new(third, 40.0), keys::VOLUME_DOWN);
@@ -292,69 +320,77 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
             );
             ui.add_space(4.0);
             let shortcuts = app.cfg.shortcuts.clone();
-            egui::ScrollArea::horizontal()
-                .id_salt("app_tiles_scroll")
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (idx, sc) in shortcuts.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                ui.set_width(78.0);
-                                let initial: String =
-                                    sc.label.chars().take(1).collect::<String>().to_uppercase();
-                                let resp = widgets::remote_button(
-                                    ui,
-                                    format!("tile{idx}"),
-                                    Vec2::new(78.0, 56.0),
-                                    ButtonStyle {
-                                        fill: theme::tile_color(idx),
-                                        icon: None,
-                                        label: Some(format!("{initial}  {}", sc.label)),
-                                        rounding: 14.0,
-                                        icon_size: 18.0,
-                                    },
-                                );
-                                if resp.clicked() && !app.edit_mode {
-                                    app.launch(sc);
-                                }
-                                if app.edit_mode {
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("<").clicked() && idx > 0 {
-                                            config::move_shortcut(&mut app.cfg.shortcuts, idx, idx - 1);
-                                            app.persist();
-                                        }
-                                        if ui.small_button(">").clicked()
-                                            && idx + 1 < app.cfg.shortcuts.len()
-                                        {
-                                            config::move_shortcut(&mut app.cfg.shortcuts, idx, idx + 1);
-                                            app.persist();
-                                        }
-                                        if ui.small_button("x").clicked() {
-                                            app.cfg.shortcuts.remove(idx);
-                                            app.persist();
-                                        }
-                                    });
-                                    if ui.small_button("Edit").clicked() {
-                                        app.edit_index = Some(idx);
-                                        app.new_label = sc.label.clone();
-                                        app.new_package = sc.package.clone();
-                                        app.new_activity = sc.activity.clone();
+            let visible_w = (ui.clip_rect().width() - 28.0).max(120.0);
+            let row_w = ui.available_width().min(visible_w);
+            let gap = 8.0;
+            let tile_w = tile_width(row_w);
+            let cols = (((row_w + gap) / (tile_w + gap)).floor() as usize).max(1);
+            let mut cells: Vec<Option<usize>> = (0..shortcuts.len()).map(Some).collect();
+            cells.push(None);
+            for row in cells.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for cell in row {
+                        match cell {
+                            Some(idx) => {
+                                let sc = &shortcuts[*idx];
+                                ui.vertical(|ui| {
+                                    ui.set_width(tile_w);
+                                    let resp = shortcut_tile(ui, *idx, &sc.label, tile_w);
+                                    if resp.clicked() && !app.edit_mode {
+                                        app.launch(sc);
                                     }
+                                    if app.edit_mode {
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button("<").clicked() && *idx > 0 {
+                                                config::move_shortcut(
+                                                    &mut app.cfg.shortcuts,
+                                                    *idx,
+                                                    *idx - 1,
+                                                );
+                                                app.persist();
+                                            }
+                                            if ui.small_button(">").clicked()
+                                                && *idx + 1 < app.cfg.shortcuts.len()
+                                            {
+                                                config::move_shortcut(
+                                                    &mut app.cfg.shortcuts,
+                                                    *idx,
+                                                    *idx + 1,
+                                                );
+                                                app.persist();
+                                            }
+                                            if ui.small_button("x").clicked() {
+                                                app.cfg.shortcuts.remove(*idx);
+                                                app.persist();
+                                            }
+                                        });
+                                        if ui.small_button("Edit").clicked() {
+                                            app.edit_index = Some(*idx);
+                                            app.new_label = sc.label.clone();
+                                            app.new_package = sc.package.clone();
+                                            app.new_activity = sc.activity.clone();
+                                        }
+                                    }
+                                });
+                            }
+                            None => {
+                                let add = widgets::remote_button(
+                                    ui,
+                                    "tile_add",
+                                    Vec2::new(52.0, 52.0),
+                                    ButtonStyle::icon(Icon::Plus, theme::BTN),
+                                );
+                                if add.on_hover_text("Add a shortcut").clicked() {
+                                    app.edit_mode = true;
+                                    app.show_apps_editor = true;
                                 }
-                            });
+                            }
                         }
-                        let add = widgets::remote_button(
-                            ui,
-                            "tile_add",
-                            Vec2::new(56.0, 56.0),
-                            ButtonStyle::icon(Icon::Plus, theme::BTN),
-                        );
-                        if add.on_hover_text("Add a shortcut").clicked() {
-                            app.edit_mode = true;
-                            app.show_apps_editor = true;
-                        }
-                    });
+                    }
                 });
+                ui.add_space(gap);
+            }
 
             if app.edit_mode || app.show_apps_editor {
                 ui.add_space(8.0);
@@ -373,7 +409,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                     "optional, com.example.app/.Main",
                     text_focused,
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button(if app.edit_index.is_some() { "Save" } else { "Add" }).clicked() {
                         save_shortcut(app);
                     }
@@ -401,7 +437,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                         } else {
                             config::pretty_package(&app.pick_package)
                         })
-                        .width(260.0)
+                        .width((ui.available_width() - 8.0).clamp(140.0, 280.0))
                         .show_ui(ui, |ui| {
                             for p in app.discovered.clone() {
                                 let _ = ui.selectable_value(
@@ -462,9 +498,10 @@ fn type_bar(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool) {
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let field_w = (ui.available_width() - 92.0).max(72.0);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut app.send_text)
-                        .desired_width(ui.available_width() - 118.0)
+                        .desired_width(field_w)
                         .hint_text("Type on the TV…"),
                 );
                 *text_focused |= r.has_focus();
@@ -711,7 +748,6 @@ pub fn draw_overlays(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mu
             .frame(egui::Frame::window(&ctx.style()).fill(CARD).stroke(Stroke::new(1.0_f32, theme::LINE)))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                crate::theme::apply(ui.ctx());
                 connect_card(app, ui);
                 if ui.button("Close").clicked() {
                     app.show_connect = false;
@@ -725,7 +761,6 @@ pub fn draw_overlays(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mu
             .frame(egui::Frame::window(&ctx.style()).fill(CARD).stroke(Stroke::new(1.0_f32, theme::LINE)))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                crate::theme::apply(ui.ctx());
                 ui.checkbox(&mut app.cfg.auto_reconnect, "Auto-reconnect on launch");
                 ui.checkbox(&mut app.cfg.mini.fade_idle, "Fade mini remote when the mouse is away");
                 ui.checkbox(&mut app.cfg.mini.snap, "Snap mini remote to screen edges");
@@ -744,7 +779,6 @@ pub fn draw_overlays(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mu
             .frame(egui::Frame::window(&ctx.style()).fill(CARD).stroke(Stroke::new(1.0_f32, theme::LINE)))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                crate::theme::apply(ui.ctx());
                 tools_card(app, ui);
                 if ui.button("Close").clicked() {
                     app.show_tools = false;
@@ -758,7 +792,6 @@ pub fn draw_overlays(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mu
             .frame(egui::Frame::window(&ctx.style()).fill(CARD).stroke(Stroke::new(1.0_f32, theme::LINE)))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                crate::theme::apply(ui.ctx());
                 ui.label("Arrows = D-pad · Enter = OK · Esc / Backspace = Back · Home = Home");
                 ui.label("Space = Play/Pause · , = Rewind · . = Fast forward · M = Mute");
                 ui.label("= / − = Volume · PgUp / PgDn = Channel");
@@ -858,6 +891,46 @@ fn icon_chip(ui: &mut egui::Ui, id: &str, icon: Icon, tip: &str) -> bool {
     resp.on_hover_text(tip).clicked()
 }
 
+fn tile_width(available: f32) -> f32 {
+    if available >= 520.0 {
+        108.0
+    } else if available >= 360.0 {
+        100.0
+    } else {
+        ((available - 8.0) / 2.0).clamp(92.0, 120.0)
+    }
+}
+
+fn shortcut_tile(ui: &mut egui::Ui, idx: usize, label: &str, width: f32) -> egui::Response {
+    let size = Vec2::new(width, 52.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let id = egui::Id::new(("shortcut-tile", idx));
+    let hover = ui.ctx().animate_bool(id.with("hover"), response.hovered());
+    let fill = theme::lerp_color(theme::tile_color(idx), Color32::WHITE, hover * 0.08);
+    ui.painter().rect(
+        rect,
+        14.0,
+        fill,
+        Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.08 + hover * 0.12)),
+    );
+    let text_w = (width - 18.0).max(24.0);
+    let mut job = egui::text::LayoutJob::simple(
+        label.to_string(),
+        egui::FontId::proportional(13.0),
+        TEXT,
+        text_w,
+    );
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.ctx().fonts(|fonts| fonts.layout_job(job));
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(pos, galley, TEXT);
+    response.on_hover_text(label)
+}
+
 fn labeled_edit(
     ui: &mut egui::Ui,
     label: &str,
@@ -866,8 +939,17 @@ fn labeled_edit(
     text_focused: &mut bool,
 ) {
     ui.horizontal(|ui| {
-        ui.label(label);
-        let r = ui.add(egui::TextEdit::singleline(value).desired_width(240.0).hint_text(hint));
+        ui.add_sized(
+            Vec2::new(64.0, 22.0),
+            egui::Label::new(RichText::new(label).color(MUTED).size(13.0)),
+        );
+        let width = (ui.available_width() - 4.0).max(80.0);
+        let r = ui.add(
+            egui::TextEdit::singleline(value)
+                .desired_width(width)
+                .hint_text(hint)
+                .margin(egui::Margin::symmetric(8.0, 6.0)),
+        );
         *text_focused |= r.has_focus();
     });
 }
