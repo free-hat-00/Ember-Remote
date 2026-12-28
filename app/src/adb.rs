@@ -875,7 +875,20 @@ fn launch_app(
         activity.trim().to_string()
     } else {
         let (_, out) = adb_shell(adb, serial, &resolve_activity_shell(package));
-        parse_resolved_activity(&out)
+        let resolved = parse_resolved_activity(&out);
+        if resolved.is_empty() {
+            // TV-only apps declare LEANBACK_LAUNCHER, not LAUNCHER.
+            let (_, out) = adb_shell(
+                adb,
+                serial,
+                &format!(
+                    "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER {package}"
+                ),
+            );
+            parse_resolved_activity(&out)
+        } else {
+            resolved
+        }
     };
     if !target_activity.is_empty() {
         let (ok, out) = adb_shell(adb, serial, &am_start_shell(&target_activity));
