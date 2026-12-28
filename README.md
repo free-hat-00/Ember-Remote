@@ -2,6 +2,8 @@
 
 A Windows desktop remote for Amazon Fire TV / Firestick. It talks to the stick over ADB on your local network.
 
+![Firestick Remote](docs/screenshot.png)
+
 ## Build and run on Windows
 
 1. Install [Rust](https://rustup.rs) and the Visual Studio C++ Build Tools (MSVC).
