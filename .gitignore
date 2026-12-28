@@ -28,3 +28,7 @@ Desktop.ini
 /pinned/
 /reference/
 *.log
+
+# Cached app icons pulled from the TV
+firestick-remote-icons/
+**/firestick-remote-icons/

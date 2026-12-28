@@ -1,6 +1,6 @@
 //! Application state, ADB job dispatch, keyboard handling, and window modes.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -115,6 +115,8 @@ pub struct RemoteApp {
     chrome_mini: bool,
     hold: Option<HoldRepeat>,
     pub toast: Option<(String, Instant)>,
+    icon_textures: HashMap<String, egui::TextureHandle>,
+    icons_requested: HashSet<String>,
     reconnect_attempted: bool,
     last_opacity: u8,
     pending_view_applied: bool,
@@ -145,6 +147,23 @@ impl RemoteApp {
         }
 
         crate::theme::apply(&cc.egui_ctx);
+
+        // Real app icons already cached from a previous session.
+        let mut icon_textures: HashMap<String, egui::TextureHandle> = HashMap::new();
+        if !opts.demo {
+            for sc in &cfg.shortcuts {
+                if let Some(img) = crate::app_icons::load_cached(&sc.package) {
+                    icon_textures.insert(
+                        sc.package.clone(),
+                        cc.egui_ctx.load_texture(
+                            format!("app-icon-{}", sc.package),
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ),
+                    );
+                }
+            }
+        }
 
         let start_mini = matches!(
             opts.view,
@@ -219,6 +238,8 @@ impl RemoteApp {
             chrome_mini: false,
             hold: None,
             toast: None,
+            icon_textures,
+            icons_requested: HashSet::new(),
             reconnect_attempted: opts.demo,
             last_opacity: 255,
             pending_view_applied: false,
@@ -338,6 +359,35 @@ impl RemoteApp {
         });
     }
 
+    /// Texture for a shortcut's real app icon, once fetched/cached.
+    pub fn icon_texture(&self, package: &str) -> Option<egui::TextureId> {
+        self.icon_textures.get(package).map(|t| t.id())
+    }
+
+    /// Ask the worker to fetch icons for shortcuts that don't have one yet.
+    pub fn request_icons(&mut self) {
+        if self.demo || !self.connected() {
+            return;
+        }
+        let missing: Vec<String> = self
+            .cfg
+            .shortcuts
+            .iter()
+            .map(|s| s.package.clone())
+            .filter(|p| !self.icon_textures.contains_key(p) && !self.icons_requested.contains(p))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for p in &missing {
+            self.icons_requested.insert(p.clone());
+        }
+        self.send(Job::FetchIcons {
+            serial: self.serial(),
+            packages: missing,
+        });
+    }
+
     pub fn connect_now(&mut self) {
         self.connecting = true;
         self.persist();
@@ -413,7 +463,7 @@ impl RemoteApp {
             .map(|d| d.saturating_duration_since(Instant::now()))
     }
 
-    fn drain_worker(&mut self) {
+    fn drain_worker(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.msg_rx.try_recv() {
             match msg {
                 WorkerMsg::Log(s) => self.push_log(s),
@@ -428,6 +478,7 @@ impl RemoteApp {
                     self.persist();
                     self.show_connect = false;
                     self.toast("Connected");
+                    self.request_icons();
                 }
                 WorkerMsg::ConnectFailed(err) => {
                     self.connecting = false;
@@ -436,6 +487,19 @@ impl RemoteApp {
                     }
                     self.toast("Could not connect");
                 }
+                WorkerMsg::IconReady { package } => {
+                    if let Some(img) = crate::app_icons::load_cached(&package) {
+                        self.icon_textures.insert(
+                            package.clone(),
+                            ctx.load_texture(
+                                format!("app-icon-{package}"),
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ),
+                        );
+                    }
+                }
+                WorkerMsg::IconFailed { .. } => {}
                 WorkerMsg::NowPlaying(info) => self.now_playing = info,
                 WorkerMsg::ScreenshotSaved(path) => self.toast(format!("Saved {path}")),
                 WorkerMsg::CommandOk(name) => {
@@ -992,7 +1056,7 @@ impl RemoteApp {
 impl eframe::App for RemoteApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frames += 1;
-        self.drain_worker();
+        self.drain_worker(ctx);
         self.maybe_reconnect();
         self.tick_hold(ctx);
         self.tick_sleep();

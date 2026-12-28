@@ -21,7 +21,7 @@ The first launch looks for ADB, then you can connect with the Firestick address 
 ## Use
 
 - Click the on-screen remote, or use the keyboard: arrows, Enter, Esc, Home, Space, volume `=` / `-`, and Ctrl/Alt+1–8 for app shortcuts.
-- **Apps** holds favorite and sideloaded tiles. Edit to add, rename, reorder, or sync third-party packages from the device.
+- **Apps** holds favorite and sideloaded tiles with their real icons, pulled from the Firestick over ADB and cached locally (hover a tile for its name). Edit to add, rename, reorder, or sync third-party packages from the device.
 - **Ctrl+Shift+M** toggles mini mode: a small always-on-top remote that snaps to a screen edge, fades when the mouse leaves, collapses to a slim tab, and can sit as a horizontal bar on the top or bottom.
 - **F1** shows the shortcut overlay. **Ctrl+Shift+V** pastes the clipboard to the TV.
 
