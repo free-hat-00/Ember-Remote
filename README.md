@@ -52,6 +52,16 @@ This project was verified with unit tests and a local UI build. Live Firestick c
   `com.amazon.tv.settings.v2` (the package provides the icon).
 - **Volume keys** only adjust the Fire TV's own audio stream. With
   speakers on HDMI-ARC/optical or an AVR, ADB volume has no effect.
+- **Mini dock on mixed-DPI multi-monitor setups** (e.g. one display at
+  100% scaling, another at 150%) may snap a few pixels off the true
+  edge, since positions convert through a single scale factor.
+  Same-scale monitors are exact.
+- **Network discovery** scans only the subnet your PC is on, for hosts
+  listening on ADB port 5555. A TV on another subnet/VLAN needs its IP
+  entered manually.
+- **Now playing** only shows apps that publish an Android media
+  session in a Playing/Paused state; some players never publish one,
+  so the strip can read idle while something is on screen.
 - App icons are fetched from the device over ADB and cached in
   `firestick-remote-icons/` next to the config. To override one, drop a
   PNG named `<package>.png` in that folder (light artwork reads best on
