@@ -1,8 +1,8 @@
 [package]
 name = "firestick-remote"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Desktop remote for Amazon Fire TV / Firestick over ADB"
+description = "Ember - desktop remote for Amazon Fire TV / Firestick over ADB"
 license = "MIT"
 
 [dependencies]
@@ -20,6 +20,9 @@ windows-sys = { version = "0.52", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 2
