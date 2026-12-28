@@ -4,7 +4,10 @@
 
 A Windows desktop remote for Amazon Fire TV / Firestick. It talks to the stick over ADB on your local network.
 
-![Ember](docs/screenshot.png)
+<p>
+  <img src="docs/screenshot.png" width="360" alt="Ember full remote">
+  <img src="docs/screenshot-mini.png" width="260" alt="Ember mini mode">
+</p>
 
 ## Build and run on Windows
 
