@@ -155,43 +155,192 @@ pub fn parse_resolved_activity(text: &str) -> String {
 }
 
 pub fn parse_now_playing(text: &str) -> NowPlaying {
-    let mut info = NowPlaying::default();
+    let mut sessions = Vec::new();
+    let mut current = MediaSession::default();
+    let mut saw_session = false;
+
     for line in text.lines() {
         let trimmed = line.trim();
-        if info.app.is_empty() {
-            if let Some(pkg) = trimmed.strip_prefix("package=") {
-                info.app = pkg.trim().to_string();
-            } else if let Some(rest) = trimmed.strip_prefix("Package:") {
-                info.app = rest.trim().to_string();
+        if let Some(pkg) = session_package(trimmed) {
+            if saw_session && (!current.package.is_empty() || !current.title.is_empty()) {
+                sessions.push(current);
+                current = MediaSession::default();
             }
+            current.package = pkg;
+            saw_session = true;
+            continue;
         }
-        if info.title.is_empty() {
-            if let Some(desc) = trimmed.strip_prefix("metadata: ") {
-                info.title = desc.trim().to_string();
-            } else if let Some(idx) = trimmed.find("description=") {
-                let desc = trimmed[idx + "description=".len()..].trim();
-                if !desc.is_empty() && desc != "null" {
-                    info.title = desc.trim_matches(',').to_string();
-                }
+        if trimmed.starts_with("metadata:") || trimmed.contains("description=") {
+            let (title, subtitle) = clean_description(trimmed);
+            if current.title.is_empty() {
+                current.title = title;
             }
+            if current.subtitle.is_empty() {
+                current.subtitle = subtitle;
+            }
+            saw_session = true;
+            continue;
         }
-        if info.state.is_empty() {
-            let lower = trimmed.to_lowercase();
-            if lower.contains("state=playbackstate") || lower.contains("state=") {
-                if lower.contains("playing") || lower.contains("state=3") {
-                    info.state = "Playing".into();
-                } else if lower.contains("paused") || lower.contains("state=2") {
-                    info.state = "Paused".into();
-                } else if lower.contains("stopped") || lower.contains("state=1") {
-                    info.state = "Stopped".into();
+        if let Some((state, rank)) = session_state(trimmed) {
+            current.state = state.to_string();
+            current.rank = rank;
+            saw_session = true;
+        }
+    }
+    if saw_session {
+        sessions.push(current);
+    }
+
+    let mut best: Option<MediaSession> = None;
+    for session in sessions {
+        if ignored_media_package(&session.package) || session.title.is_empty() {
+            continue;
+        }
+        let take = match &best {
+            None => true,
+            Some(prev) => session.rank > prev.rank,
+        };
+        if take {
+            best = Some(session);
+        }
+    }
+
+    let Some(session) = best else {
+        return NowPlaying::default();
+    };
+    NowPlaying {
+        title: session.title,
+        app: friendly_app_name(&session.package),
+        state: session.state,
+    }
+}
+
+#[derive(Default)]
+struct MediaSession {
+    package: String,
+    title: String,
+    subtitle: String,
+    state: String,
+    rank: u8,
+}
+
+fn session_package(line: &str) -> Option<String> {
+    let pkg = line
+        .strip_prefix("package=")
+        .or_else(|| line.strip_prefix("Package:"))?;
+    let pkg = pkg.trim();
+    if pkg.is_empty() {
+        None
+    } else {
+        Some(pkg.to_string())
+    }
+}
+
+fn ignored_media_package(pkg: &str) -> bool {
+    matches!(
+        pkg,
+        "com.amazon.vizzini"
+            | "com.amazon.alexamediaplayer"
+            | "com.amazon.tv.tts"
+            | "com.amazon.whisperlink.core.android"
+    )
+}
+
+fn session_state(line: &str) -> Option<(&'static str, u8)> {
+    let lower = line.to_ascii_lowercase();
+    if !(lower.contains("playbackstate") || lower.starts_with("state=")) {
+        return None;
+    }
+    if lower.contains("state=null") {
+        return None;
+    }
+    if lower.contains("state=3") || lower.contains("state=playing") {
+        Some(("Playing", 3))
+    } else if lower.contains("state=2") || lower.contains("state=paused") {
+        Some(("Paused", 2))
+    } else if lower.contains("state=1") || lower.contains("state=stopped") {
+        Some(("Stopped", 1))
+    } else {
+        None
+    }
+}
+
+fn clean_description(line: &str) -> (String, String) {
+    let raw = if let Some(idx) = line.find("description=") {
+        line[idx + "description=".len()..].trim()
+    } else if let Some(rest) = line.strip_prefix("metadata:") {
+        let rest = rest.trim();
+        if rest.starts_with("size=") {
+            return (String::new(), String::new());
+        }
+        rest
+    } else {
+        return (String::new(), String::new());
+    };
+    let raw = raw.trim().trim_matches(',').trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("null") {
+        return (String::new(), String::new());
+    }
+
+    // MediaDescription prints "title, subtitle, description". Titles can contain
+    // commas, so peel the two trailing fields off the right when they are present.
+    let mut title = raw.to_string();
+    let mut subtitle = String::new();
+    if let Some((head, tail)) = raw.rsplit_once(", ") {
+        if is_blank_meta(tail) || !tail.contains('=') {
+            if let Some((title_part, mid)) = head.rsplit_once(", ") {
+                if is_blank_meta(tail) || is_blank_meta(mid) || mid.contains('•') || mid.len() < 80 {
+                    title = title_part.trim().to_string();
+                    if !is_blank_meta(mid) {
+                        subtitle = mid.trim().to_string();
+                    }
+                } else if !is_blank_meta(tail) {
+                    title = head.trim().to_string();
+                    subtitle = tail.trim().to_string();
                 }
+            } else if !is_blank_meta(tail) {
+                title = head.trim().to_string();
+                subtitle = tail.trim().to_string();
+            } else {
+                title = head.trim().to_string();
             }
         }
     }
-    if info.title.is_empty() && !info.app.is_empty() {
-        info.title = crate::config::pretty_package(&info.app);
+    if is_blank_meta(&title) {
+        title.clear();
     }
-    info
+    if is_blank_meta(&subtitle) || subtitle == title {
+        subtitle.clear();
+    }
+    (title, subtitle)
+}
+
+fn is_blank_meta(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value.eq_ignore_ascii_case("null")
+}
+
+fn friendly_app_name(pkg: &str) -> String {
+    let known = match pkg {
+        "com.netflix.ninja" => "Netflix",
+        "com.amazon.amazonvideo.livingroom" | "com.amazon.avod" => "Prime Video",
+        "com.google.android.youtube.tv" | "com.amazon.firetv.youtube" => "YouTube",
+        "com.disney.disneyplus" | "com.disney.disneyplus-firetv" => "Disney+",
+        "com.hulu.plus" | "com.hulu.livingroomplus" => "Hulu",
+        "com.apple.atve.amazon.appletv" | "com.apple.atve.androidtv.appletv" => "Apple TV",
+        "com.plexapp.android" => "Plex",
+        "org.xbmc.kodi" => "Kodi",
+        _ => "",
+    };
+    if known.is_empty() {
+        if pkg.is_empty() {
+            String::new()
+        } else {
+            crate::config::pretty_package(pkg)
+        }
+    } else {
+        known.to_string()
+    }
 }
 
 pub fn find_adb() -> Option<PathBuf> {
@@ -639,9 +788,40 @@ mod tests {
     fn parse_now_playing_from_dumpsys() {
         let dump = "Media session\n  package=com.netflix.ninja\n  state=PlaybackState {state=3, position=12}\n  metadata: description=The Night Agent\n";
         let info = parse_now_playing(dump);
-        assert_eq!(info.app, "com.netflix.ninja");
+        assert_eq!(info.app, "Netflix");
         assert_eq!(info.state, "Playing");
         assert!(info.title.contains("Night Agent"));
+    }
+
+    #[test]
+    fn parse_now_playing_cleans_live_metadata() {
+        let dump = "\
+Sessions Stack - have 2 sessions:
+  package=com.amazon.vizzini
+  state=null
+  metadata: size=1, description=null, null, null
+  package=com.google.android.youtube.tv
+  state=PlaybackState {state=3, position=12}
+  metadata: size=8, description=#LIVE | NEW Tarkov Season 2 WATCH #2 | CRAZY | 3 HOUR BONUS RANGER SUNDAY STREAM | #BUNGULATE, TheBurntPeanut • 808K views • Streamed live 10 hours ago, null
+";
+        let info = parse_now_playing(dump);
+        assert_eq!(info.app, "YouTube");
+        assert_eq!(info.state, "Playing");
+        assert_eq!(
+            info.title,
+            "#LIVE | NEW Tarkov Season 2 WATCH #2 | CRAZY | 3 HOUR BONUS RANGER SUNDAY STREAM | #BUNGULATE"
+        );
+        assert!(!info.title.contains("size="));
+        assert!(!info.title.contains("description="));
+    }
+
+    #[test]
+    fn parse_now_playing_hides_alexa_placeholder() {
+        let dump = "package=com.amazon.vizzini\nmetadata: size=1, description=null, null, null\nstate=null\n";
+        let info = parse_now_playing(dump);
+        assert!(info.title.is_empty());
+        assert!(info.app.is_empty());
+        assert!(info.state.is_empty());
     }
 
     #[test]
