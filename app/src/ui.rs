@@ -31,15 +31,55 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
                     ui.set_width(content_w);
                     header(app, ui);
                     ui.add_space(8.0);
-                    now_playing_strip(app, ui);
-                    ui.add_space(8.0);
-                    remote_body(app, ui);
-                    ui.add_space(10.0);
-                    apps_section(app, ui, text_focused);
-                    ui.add_space(8.0);
-                    type_bar(app, ui, text_focused);
-                    ui.add_space(6.0);
-                    footer_tools(app, ui);
+                    if content_w >= 900.0 {
+                        // Wide / fullscreen: Stream Deck dashboard reflow.
+                        // Hero left, remote center, app macro grid right.
+                        let gap = 18.0;
+                        let left_w = (content_w * 0.30).clamp(280.0, 430.0);
+                        let center_w = (content_w * 0.34).clamp(320.0, 470.0);
+                        let right_w = (content_w - left_w - center_w - gap * 2.0).max(260.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(left_w, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(left_w);
+                                    now_playing_strip(app, ui);
+                                    ui.add_space(12.0);
+                                    type_bar(app, ui, text_focused);
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(center_w, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(center_w);
+                                    remote_body(app, ui);
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_w, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(right_w);
+                                    apps_section(app, ui, text_focused);
+                                    ui.add_space(8.0);
+                                    footer_tools(app, ui);
+                                },
+                            );
+                        });
+                    } else {
+                        now_playing_strip(app, ui);
+                        ui.add_space(8.0);
+                        remote_body(app, ui);
+                        ui.add_space(10.0);
+                        apps_section(app, ui, text_focused);
+                        ui.add_space(8.0);
+                        type_bar(app, ui, text_focused);
+                        ui.add_space(6.0);
+                        footer_tools(app, ui);
+                    }
                     ui.add_space(8.0);
                 });
         });
