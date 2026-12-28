@@ -211,7 +211,21 @@ pub fn extract_icon_png(apk_bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Decode any supported icon image, shrink to at most 192px, re-encode PNG.
 pub fn normalize_icon_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let mut img = image::load_from_memory(bytes).ok()?;
+    // Pad to square so wide TV banners letterbox instead of stretching
+    // when drawn into a square tile.
+    let (w, h) = (img.width(), img.height());
+    if w != h {
+        let side = w.max(h);
+        let mut canvas = image::RgbaImage::new(side, side);
+        image::imageops::overlay(
+            &mut canvas,
+            &img.to_rgba8(),
+            ((side - w) / 2) as i64,
+            ((side - h) / 2) as i64,
+        );
+        img = image::DynamicImage::ImageRgba8(canvas);
+    }
     let img = if img.width() > 192 || img.height() > 192 {
         img.thumbnail(192, 192)
     } else {
@@ -464,11 +478,13 @@ fn score_resource_key(type_name: &str, key: &str, density: u16) -> Option<i32> {
         }
     }
     let mut score = match k.as_str() {
+        // TV apps often leave ic_launcher as the default Android robot
+        // and put the real logo in app_icon / app_banner; those win.
+        "app_icon" => 220,
         "ic_launcher" => 200,
-        "app_icon" => 190,
         "launcher_icon" => 185,
-        "app_banner" => 120,
-        "banner" => 110,
+        "app_banner" => 170,
+        "banner" => 160,
         _ if k.contains("launcher") && k.contains("icon") => 170,
         _ if k == "icon" => 150,
         _ => return None,

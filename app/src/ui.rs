@@ -35,9 +35,12 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
                         // Wide / fullscreen: Stream Deck dashboard reflow.
                         // Hero left, remote center, app macro grid right.
                         let gap = 18.0;
-                        let left_w = (content_w * 0.30).clamp(280.0, 430.0);
-                        let center_w = (content_w * 0.34).clamp(320.0, 470.0);
-                        let right_w = (content_w - left_w - center_w - gap * 2.0).max(260.0);
+                        // Reserve room for the scrollbar so the right
+                        // column (and its Edit/Done button) is not cut off.
+                        let avail = content_w - 16.0;
+                        let left_w = (avail * 0.30).clamp(280.0, 430.0);
+                        let center_w = (avail * 0.34).clamp(320.0, 470.0);
+                        let right_w = (avail - left_w - center_w - gap * 2.0).max(240.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             ui.allocate_ui_with_layout(
@@ -338,6 +341,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                 ui.label(RichText::new("Apps").size(15.0).strong().color(TEXT));
                 ui.label(RichText::new("Ctrl+1–8").size(11.0).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
                     let label = if app.edit_mode { "Done" } else { "Edit" };
                     if ui.button(label).clicked() {
                         app.edit_mode = !app.edit_mode;
