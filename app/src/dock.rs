@@ -2,7 +2,7 @@
 
 use crate::config::DockEdge;
 
-pub const SNAP_PX: f32 = 28.0;
+pub const SNAP_PX: f32 = 40.0;
 pub const TAB_THICKNESS: f32 = 48.0;
 pub const TAB_LENGTH: f32 = 128.0;
 
@@ -83,6 +83,61 @@ pub fn snap_position(pos: Point, size: Size, monitor: Monitor, dock: DockEdge) -
     clamp_to_monitor(Point { x, y }, size, monitor)
 }
 
+/// Decide where a dragged mini window lands: the monitor it mostly
+/// sits on (or the nearest one), snapped to an edge when it is within
+/// SNAP_PX of one, or forced to the nearest edge when too much of it
+/// hangs off-screen (<60% visible) so it can never get lost.
+pub fn snap_decision(pos: Point, size: Size, monitors: &[Monitor]) -> (Monitor, DockEdge, Point) {
+    let center = Point {
+        x: pos.x + size.w / 2.0,
+        y: pos.y + size.h / 2.0,
+    };
+    let monitor = monitors
+        .iter()
+        .copied()
+        .find(|m| {
+            center.x >= m.x && center.x < m.x + m.w && center.y >= m.y && center.y < m.y + m.h
+        })
+        .unwrap_or_else(|| {
+            *monitors
+                .iter()
+                .min_by(|a, b| {
+                    let da = (center.x - (a.x + a.w / 2.0)).powi(2)
+                        + (center.y - (a.y + a.h / 2.0)).powi(2);
+                    let db = (center.x - (b.x + b.w / 2.0)).powi(2)
+                        + (center.y - (b.y + b.h / 2.0)).powi(2);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .unwrap_or(&Monitor {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1920.0,
+                    h: 1080.0,
+                })
+        });
+    // Visible fraction on that monitor.
+    let vis_w = (pos.x + size.w).min(monitor.x + monitor.w) - pos.x.max(monitor.x);
+    let vis_h = (pos.y + size.h).min(monitor.y + monitor.h) - pos.y.max(monitor.y);
+    let visible = (vis_w.max(0.0) * vis_h.max(0.0)) / (size.w * size.h).max(1.0);
+    let mut edge = nearest_dock(pos, size, monitor);
+    if edge == DockEdge::Free && visible < 0.6 {
+        // Too far off-screen: force the closest edge.
+        let dists = [
+            (DockEdge::Left, (pos.x - monitor.x).abs()),
+            (DockEdge::Right, (monitor.x + monitor.w - (pos.x + size.w)).abs()),
+            (DockEdge::Top, (pos.y - monitor.y).abs()),
+            (DockEdge::Bottom, (monitor.y + monitor.h - (pos.y + size.h)).abs()),
+        ];
+        edge = dists
+            .iter()
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|d| d.0)
+            .unwrap_or(DockEdge::Right);
+    }
+    let snapped = snap_position(pos, size, monitor, edge);
+    (monitor, edge, snapped)
+}
+
 pub fn clamp_to_monitor(pos: Point, size: Size, monitor: Monitor) -> Point {
     let max_x = (monitor.x + monitor.w - size.w).max(monitor.x);
     let max_y = (monitor.y + monitor.h - size.h).max(monitor.y);
@@ -132,6 +187,35 @@ mod tests {
         assert_eq!(tab.w, TAB_THICKNESS);
         let bar = mini_size(DockEdge::Bottom, false);
         assert!(bar.w > bar.h);
+    }
+
+    #[test]
+    fn snap_decision_uses_second_monitor() {
+        let monitors = [
+            monitor(),
+            Monitor { x: 1920.0, y: 0.0, w: 1920.0, h: 1080.0 },
+        ];
+        let size = mini_size(DockEdge::Right, false);
+        // Near the right edge of monitor 2.
+        let pos = Point { x: 3840.0 - size.w - 12.0, y: 300.0 };
+        let (m, edge, snapped) = snap_decision(pos, size, &monitors);
+        assert_eq!(m.x, 1920.0);
+        assert_eq!(edge, DockEdge::Right);
+        assert!((snapped.x - (3840.0 - size.w)).abs() < 0.01);
+    }
+
+    #[test]
+    fn snap_decision_rescues_offscreen_drag() {
+        let size = mini_size(DockEdge::Right, false);
+        // Mostly off the right edge: must force-snap back on screen.
+        let pos = Point { x: 1920.0 - 40.0, y: 300.0 };
+        let (_, edge, snapped) = snap_decision(pos, size, &[monitor()]);
+        assert_eq!(edge, DockEdge::Right);
+        assert!(snapped.x + size.w <= 1920.0 + 0.01);
+        // Comfortably on screen, away from edges: stays free.
+        let pos = Point { x: 800.0, y: 300.0 };
+        let (_, edge, _) = snap_decision(pos, size, &[monitor()]);
+        assert_eq!(edge, DockEdge::Free);
     }
 
     #[test]

@@ -759,20 +759,40 @@ impl RemoteApp {
         }
     }
 
-    fn monitor(&self, ctx: &egui::Context) -> Monitor {
+    /// All monitors' work areas.
+    pub fn monitors(&self, ctx: &egui::Context) -> Vec<Monitor> {
         #[cfg(windows)]
-        if let Some(area) = windows_work_area(ctx) {
-            return area;
+        {
+            let list = windows_monitors(ctx);
+            if !list.is_empty() {
+                return list;
+            }
         }
         let size = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(Vec2::new(1024.0, 768.0));
-        Monitor {
+        vec![Monitor {
             x: 0.0,
             y: 0.0,
             w: size.x,
             h: size.y,
-        }
+        }]
+    }
+
+    /// The monitor the mini window currently sits on, so docking and
+    /// snapping follow it across displays.
+    fn monitor(&self, ctx: &egui::Context) -> Monitor {
+        let monitors = self.monitors(ctx);
+        let center = ctx
+            .input(|i| i.viewport().outer_rect.map(|r| r.center()))
+            .unwrap_or(Pos2::new(self.cfg.mini.x + 130.0, self.cfg.mini.y + 180.0));
+        monitors
+            .iter()
+            .copied()
+            .find(|m| {
+                center.x >= m.x && center.x < m.x + m.w && center.y >= m.y && center.y < m.y + m.h
+            })
+            .unwrap_or(monitors[0])
     }
 
     fn mini_target(&self, ctx: &egui::Context) -> (Size, Point) {
@@ -1011,39 +1031,40 @@ impl RemoteApp {
                         || (rect.min.y - self.cfg.mini.y).abs() > 1.0;
                     if moved && ctx.input(|i| i.pointer.any_released()) {
                         let size = dock::mini_size(self.cfg.mini.dock, self.mini_collapsed);
-                        let monitor = self.monitor(ctx);
-                        let mut dock_edge = self.cfg.mini.dock;
-                        if self.cfg.mini.snap {
-                            dock_edge = dock::nearest_dock(
+                        let monitors = self.monitors(ctx);
+                        let (dock_edge, snapped) = if self.cfg.mini.snap {
+                            let (_, edge, snapped) = dock::snap_decision(
                                 Point {
                                     x: rect.min.x,
                                     y: rect.min.y,
                                 },
                                 size,
-                                monitor,
+                                &monitors,
                             );
-                            if dock_edge == DockEdge::Free {
-                                // keep previous dock if still near an edge after resize
-                                dock_edge = dock::nearest_dock(
+                            (edge, snapped)
+                        } else {
+                            let monitor = self.monitor(ctx);
+                            (
+                                DockEdge::Free,
+                                dock::clamp_to_monitor(
                                     Point {
                                         x: rect.min.x,
                                         y: rect.min.y,
                                     },
-                                    dock::mini_size(self.cfg.mini.dock, self.mini_collapsed),
+                                    size,
                                     monitor,
-                                );
-                            }
-                        }
+                                ),
+                            )
+                        };
                         let new_size = dock::mini_size(dock_edge, self.mini_collapsed);
-                        let snapped = dock::snap_position(
-                            Point {
-                                x: rect.min.x,
-                                y: rect.min.y,
-                            },
-                            new_size,
-                            monitor,
-                            dock_edge,
-                        );
+                        // Re-snap with the (possibly resized) docked size so
+                        // e.g. a top/bottom bar lands flush after resizing.
+                        let snapped = if dock_edge == DockEdge::Free {
+                            snapped
+                        } else {
+                            let (_, _, s) = dock::snap_decision(snapped, new_size, &monitors);
+                            s
+                        };
                         self.cfg.mini.dock = dock_edge;
                         self.cfg.mini.x = snapped.x;
                         self.cfg.mini.y = snapped.y;
@@ -1352,27 +1373,44 @@ fn place_window(
 }
 
 #[cfg(windows)]
-fn windows_work_area(ctx: &egui::Context) -> Option<crate::dock::Monitor> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
-    unsafe {
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut _ as *mut _, 0) == 0 {
-            return None;
+fn windows_monitors(ctx: &egui::Context) -> Vec<crate::dock::Monitor> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    unsafe extern "system" fn collect(
+        hmonitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        data: LPARAM,
+    ) -> i32 {
+        let list = &mut *(data as *mut Vec<RECT>);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmonitor, &mut info) != 0 {
+            list.push(info.rcWork);
         }
-        let ppp = ctx.pixels_per_point().max(0.1);
-        Some(crate::dock::Monitor {
-            x: rect.left as f32 / ppp,
-            y: rect.top as f32 / ppp,
-            w: (rect.right - rect.left) as f32 / ppp,
-            h: (rect.bottom - rect.top) as f32 / ppp,
-        })
+        1
     }
+    let mut rects: Vec<RECT> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            0,
+            std::ptr::null(),
+            Some(collect),
+            &mut rects as *mut _ as LPARAM,
+        );
+    }
+    let ppp = ctx.pixels_per_point().max(0.1);
+    rects
+        .iter()
+        .map(|r| crate::dock::Monitor {
+            x: r.left as f32 / ppp,
+            y: r.top as f32 / ppp,
+            w: (r.right - r.left) as f32 / ppp,
+            h: (r.bottom - r.top) as f32 / ppp,
+        })
+        .collect()
 }
 
 #[cfg(windows)]
