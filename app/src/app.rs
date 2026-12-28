@@ -1,0 +1,967 @@
+//! Application state, ADB job dispatch, keyboard handling, and window modes.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Pos2, Vec2};
+
+use crate::adb::{self, DeviceInfo, Job, NowPlaying, WorkerMsg};
+use crate::config::{self, Config, DockEdge, Shortcut};
+use crate::dock::{self, Monitor, Point, Size};
+use crate::keys;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotView {
+    Remote,
+    Apps,
+    Connect,
+    Tools,
+    Settings,
+    Mini,
+    MiniBar,
+    MiniTab,
+    Help,
+}
+
+impl ShotView {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "apps" => Self::Apps,
+            "connect" => Self::Connect,
+            "tools" => Self::Tools,
+            "settings" => Self::Settings,
+            "mini" => Self::Mini,
+            "mini-bar" | "minibar" => Self::MiniBar,
+            "mini-tab" | "minitab" => Self::MiniTab,
+            "help" => Self::Help,
+            _ => Self::Remote,
+        }
+    }
+}
+
+pub struct LaunchOpts {
+    pub screenshot_path: Option<PathBuf>,
+    pub view: ShotView,
+    pub demo: bool,
+}
+
+struct WindowAnim {
+    started: Instant,
+    duration: f32,
+    from_size: Vec2,
+    to_size: Vec2,
+    from_pos: Pos2,
+    to_pos: Pos2,
+}
+
+struct HoldRepeat {
+    code: i32,
+    name: String,
+    started: Instant,
+    last: Instant,
+}
+
+pub struct RemoteApp {
+    pub cfg: Config,
+    job_tx: Option<Sender<Job>>,
+    msg_rx: Receiver<WorkerMsg>,
+    pub adb_found: Option<bool>,
+    pub devices: Vec<DeviceInfo>,
+    pub discovered: Vec<String>,
+    pub log: VecDeque<String>,
+    pub pair_code: String,
+    pub send_text: String,
+    pub new_label: String,
+    pub new_package: String,
+    pub new_activity: String,
+    pub pick_package: String,
+    pub edit_mode: bool,
+    pub edit_index: Option<usize>,
+    pub text_focused: bool,
+    pub last_action: String,
+    pub flash_at: f64,
+    screenshot_path: Option<PathBuf>,
+    shot_view: ShotView,
+    screenshot_sent_at: u64,
+    frames: u64,
+    pub demo: bool,
+    pub show_connect: bool,
+    pub connecting: bool,
+    pub show_settings: bool,
+    pub show_help: bool,
+    pub show_tools: bool,
+    pub show_apps_editor: bool,
+    pub scroll_apps: bool,
+    pub now_playing: NowPlaying,
+    last_now_playing: Instant,
+    pub sleep_deadline: Option<Instant>,
+    pub sleep_minutes: u32,
+    pub mini: bool,
+    pub mini_collapsed: bool,
+    last_hover: Instant,
+    window_anim: Option<WindowAnim>,
+    full_geom: Option<(Pos2, Vec2)>,
+    chrome_mini: bool,
+    hold: Option<HoldRepeat>,
+    pub toast: Option<(String, Instant)>,
+    reconnect_attempted: bool,
+    last_opacity: u8,
+    pending_view_applied: bool,
+}
+
+impl RemoteApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, opts: LaunchOpts) -> Self {
+        let mut cfg = if opts.demo {
+            let mut c = Config::default();
+            c.host_port = "192.168.1.50:5555".into();
+            c.device_name = "Living Room".into();
+            c.selected_serial = "192.168.1.50:5555".into();
+            c
+        } else {
+            config::load_config()
+        };
+        if cfg.host_port.is_empty() {
+            cfg.host_port = "192.168.1.50:5555".into();
+        }
+
+        let (job_tx, job_rx) = channel::<Job>();
+        let (msg_tx, msg_rx) = channel::<WorkerMsg>();
+        if !opts.demo {
+            std::thread::spawn(move || adb::worker_loop(job_rx, msg_tx));
+        } else {
+            drop(job_rx);
+            drop(msg_tx);
+        }
+
+        crate::theme::apply(&cc.egui_ctx);
+
+        let start_mini = matches!(
+            opts.view,
+            ShotView::Mini | ShotView::MiniBar | ShotView::MiniTab
+        ) || (!opts.demo && cfg.start_in_mini);
+
+        let mut app = Self {
+            cfg,
+            job_tx: if opts.demo { None } else { Some(job_tx) },
+            msg_rx,
+            adb_found: if opts.demo { Some(true) } else { None },
+            devices: if opts.demo {
+                vec![DeviceInfo {
+                    serial: "192.168.1.50:5555".into(),
+                    state: "device".into(),
+                    model: "AFTKA".into(),
+                }]
+            } else {
+                Vec::new()
+            },
+            discovered: if opts.demo {
+                vec![
+                    "com.example.sideload.player".into(),
+                    "org.videolan.vlc".into(),
+                ]
+            } else {
+                Vec::new()
+            },
+            log: VecDeque::new(),
+            pair_code: String::new(),
+            send_text: String::new(),
+            new_label: String::new(),
+            new_package: String::new(),
+            new_activity: String::new(),
+            pick_package: String::new(),
+            edit_mode: matches!(opts.view, ShotView::Apps),
+            edit_index: None,
+            text_focused: false,
+            last_action: String::new(),
+            flash_at: 0.0,
+            screenshot_path: opts.screenshot_path,
+            shot_view: opts.view,
+            screenshot_sent_at: 0,
+            frames: 0,
+            demo: opts.demo,
+            show_connect: matches!(opts.view, ShotView::Connect) || (!opts.demo && false),
+            connecting: false,
+            show_settings: matches!(opts.view, ShotView::Settings),
+            show_help: matches!(opts.view, ShotView::Help),
+            show_tools: matches!(opts.view, ShotView::Tools),
+            show_apps_editor: matches!(opts.view, ShotView::Apps),
+            scroll_apps: matches!(opts.view, ShotView::Apps),
+            now_playing: if opts.demo {
+                NowPlaying {
+                    title: "The Expanse".into(),
+                    app: "Prime Video".into(),
+                    state: "Playing".into(),
+                }
+            } else {
+                NowPlaying::default()
+            },
+            last_now_playing: Instant::now() - Duration::from_secs(30),
+            sleep_deadline: None,
+            sleep_minutes: 30,
+            mini: start_mini,
+            mini_collapsed: matches!(opts.view, ShotView::MiniTab),
+            last_hover: Instant::now(),
+            window_anim: None,
+            full_geom: None,
+            chrome_mini: false,
+            hold: None,
+            toast: None,
+            reconnect_attempted: opts.demo,
+            last_opacity: 255,
+            pending_view_applied: false,
+        };
+        if matches!(opts.view, ShotView::MiniBar) {
+            app.cfg.mini.dock = DockEdge::Bottom;
+        }
+        if matches!(opts.view, ShotView::Connect) {
+            app.show_connect = true;
+        }
+        if !opts.demo && !app.connected() {
+            app.show_connect = true;
+        }
+        app
+    }
+
+    pub fn connected(&self) -> bool {
+        self.demo || !self.serial().is_empty()
+    }
+
+    pub fn serial(&self) -> String {
+        if self.demo {
+            return "192.168.1.50:5555".into();
+        }
+        if !self.cfg.selected_serial.is_empty()
+            && self
+                .devices
+                .iter()
+                .any(|d| d.serial == self.cfg.selected_serial && d.state == "device")
+        {
+            return self.cfg.selected_serial.clone();
+        }
+        if let Some(d) = self.devices.iter().find(|d| d.state == "device") {
+            return d.serial.clone();
+        }
+        String::new()
+    }
+
+    pub fn device_label(&self) -> String {
+        if !self.cfg.device_name.trim().is_empty() {
+            return self.cfg.device_name.trim().to_string();
+        }
+        let serial = self.serial();
+        if serial.is_empty() {
+            "Firestick".into()
+        } else {
+            serial
+        }
+    }
+
+    fn send(&self, job: Job) {
+        if self.demo {
+            return;
+        }
+        if let Some(tx) = &self.job_tx {
+            let _ = tx.send(job);
+        }
+    }
+
+    pub fn persist(&self) {
+        if !self.demo {
+            config::save_config(&self.cfg);
+        }
+    }
+
+    pub fn push_log(&mut self, s: String) {
+        self.log.push_back(s);
+        while self.log.len() > 200 {
+            self.log.pop_front();
+        }
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn send_key(&mut self, code: i32, name: &str) {
+        self.last_action = name.to_string();
+        self.flash_at = 0.0; // set from ctx later
+        if self.demo {
+            self.toast(name);
+            return;
+        }
+        self.send(Job::Key {
+            serial: self.serial(),
+            code,
+            name: name.to_string(),
+        });
+        self.toast(name);
+    }
+
+    pub fn begin_hold(&mut self, code: i32, name: &str) {
+        self.send_key(code, name);
+        self.hold = Some(HoldRepeat {
+            code,
+            name: name.to_string(),
+            started: Instant::now(),
+            last: Instant::now(),
+        });
+    }
+
+    pub fn end_hold(&mut self) {
+        self.hold = None;
+    }
+
+    pub fn launch(&mut self, sc: &Shortcut) {
+        self.last_action = format!("Open {}", sc.label);
+        self.toast(format!("Opening {}", sc.label));
+        if self.demo {
+            return;
+        }
+        self.send(Job::Launch {
+            serial: self.serial(),
+            label: sc.label.clone(),
+            package: sc.package.clone(),
+            activity: sc.activity.clone(),
+        });
+    }
+
+    pub fn connect_now(&mut self) {
+        self.connecting = true;
+        self.persist();
+        config::remember_device(&mut self.cfg);
+        self.persist();
+        if self.demo {
+            self.connecting = false;
+            self.toast("Connected");
+            return;
+        }
+        self.send(Job::Connect(self.cfg.host_port.clone()));
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            Ok(text) if !text.trim().is_empty() => {
+                self.send_text = text.clone();
+                if self.demo {
+                    self.toast("Pasted clipboard");
+                    return;
+                }
+                self.send(Job::SendText {
+                    serial: self.serial(),
+                    text,
+                });
+                self.toast("Pasted to TV");
+            }
+            Ok(_) => self.toast("Clipboard is empty"),
+            Err(_) => self.toast("Could not read clipboard"),
+        }
+    }
+
+    pub fn send_typed(&mut self) {
+        let text = self.send_text.clone();
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.demo {
+            self.toast("Typed on TV");
+            return;
+        }
+        self.send(Job::SendText {
+            serial: self.serial(),
+            text,
+        });
+        self.toast("Typed on TV");
+    }
+
+    pub fn capture_tv(&mut self) {
+        if self.demo {
+            self.toast("Screenshot saved");
+            return;
+        }
+        self.send(Job::Screenshot {
+            serial: self.serial(),
+        });
+        self.toast("Capturing TV…");
+    }
+
+    pub fn start_sleep(&mut self, minutes: u32) {
+        self.sleep_minutes = minutes;
+        self.sleep_deadline = Some(Instant::now() + Duration::from_secs(minutes as u64 * 60));
+        self.toast(format!("Sleep in {minutes} min"));
+    }
+
+    pub fn cancel_sleep(&mut self) {
+        self.sleep_deadline = None;
+        self.toast("Sleep timer cancelled");
+    }
+
+    pub fn sleep_remaining(&self) -> Option<Duration> {
+        self.sleep_deadline
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    fn drain_worker(&mut self) {
+        while let Ok(msg) = self.msg_rx.try_recv() {
+            match msg {
+                WorkerMsg::Log(s) => self.push_log(s),
+                WorkerMsg::AdbFound(found) => self.adb_found = Some(found),
+                WorkerMsg::Devices(devs) => self.devices = devs,
+                WorkerMsg::Packages(pkgs) => self.discovered = pkgs,
+                WorkerMsg::Connected { serial, host } => {
+                    self.connecting = false;
+                    self.cfg.selected_serial = serial;
+                    self.cfg.host_port = host;
+                    config::remember_device(&mut self.cfg);
+                    self.persist();
+                    self.show_connect = false;
+                    self.toast("Connected");
+                }
+                WorkerMsg::ConnectFailed(err) => {
+                    self.connecting = false;
+                    if !err.is_empty() {
+                        self.push_log(format!("Connect failed: {err}"));
+                    }
+                    self.toast("Could not connect");
+                }
+                WorkerMsg::NowPlaying(info) => self.now_playing = info,
+                WorkerMsg::ScreenshotSaved(path) => self.toast(format!("Saved {path}")),
+                WorkerMsg::CommandOk(name) => {
+                    self.last_action = name;
+                }
+                WorkerMsg::CommandFailed(err) => {
+                    self.push_log(err.clone());
+                    self.toast(err);
+                }
+            }
+        }
+    }
+
+    fn tick_hold(&mut self, ctx: &egui::Context) {
+        let Some(hold) = &self.hold else { return };
+        let down = ctx.input(|i| i.pointer.primary_down());
+        if !down {
+            self.hold = None;
+            return;
+        }
+        ctx.request_repaint();
+        if hold.started.elapsed() < Duration::from_millis(380) {
+            return;
+        }
+        if hold.last.elapsed() >= Duration::from_millis(110) {
+            let code = hold.code;
+            let name = hold.name.clone();
+            if let Some(h) = &mut self.hold {
+                h.last = Instant::now();
+            }
+            self.send_key(code, &name);
+        }
+    }
+
+    fn tick_sleep(&mut self) {
+        if let Some(deadline) = self.sleep_deadline {
+            if Instant::now() >= deadline {
+                self.sleep_deadline = None;
+                if self.demo {
+                    self.toast("Sleep");
+                } else {
+                    self.send(Job::Sleep {
+                        serial: self.serial(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn tick_now_playing(&mut self) {
+        if self.demo || !self.connected() {
+            return;
+        }
+        if self.last_now_playing.elapsed() >= Duration::from_secs(8) {
+            self.last_now_playing = Instant::now();
+            self.send(Job::NowPlaying {
+                serial: self.serial(),
+            });
+        }
+    }
+
+    fn maybe_reconnect(&mut self) {
+        if self.reconnect_attempted || self.demo {
+            return;
+        }
+        self.reconnect_attempted = true;
+        if self.cfg.auto_reconnect && !self.cfg.host_port.trim().is_empty() {
+            self.connecting = true;
+            self.send(Job::Connect(self.cfg.host_port.clone()));
+            self.send(Job::ListDevices);
+        } else {
+            self.send(Job::ListDevices);
+        }
+    }
+
+    pub fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+            self.show_help = !self.show_help;
+        }
+        let toggle_mini = ctx.input(|i| {
+            i.key_pressed(egui::Key::M) && i.modifiers.ctrl && i.modifiers.shift
+        });
+        if toggle_mini {
+            self.set_mini(ctx, !self.mini);
+        }
+        if self.text_focused {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::V) && i.modifiers.ctrl && i.modifiers.shift) {
+            self.paste_clipboard();
+        }
+
+        let mut pressed: Vec<(i32, &'static str)> = Vec::new();
+        let modifiers_launch = ctx.input(|i| i.modifiers.ctrl || i.modifiers.alt);
+        ctx.input(|i| {
+            let keys: [(egui::Key, i32, &str); 16] = [
+                (egui::Key::ArrowUp, keys::DPAD_UP, "Up"),
+                (egui::Key::ArrowDown, keys::DPAD_DOWN, "Down"),
+                (egui::Key::ArrowLeft, keys::DPAD_LEFT, "Left"),
+                (egui::Key::ArrowRight, keys::DPAD_RIGHT, "Right"),
+                (egui::Key::Enter, keys::DPAD_CENTER, "OK"),
+                (egui::Key::Escape, keys::BACK, "Back"),
+                (egui::Key::Backspace, keys::BACK, "Back"),
+                (egui::Key::Home, keys::HOME, "Home"),
+                (egui::Key::PageUp, keys::CHANNEL_UP, "Channel up"),
+                (egui::Key::PageDown, keys::CHANNEL_DOWN, "Channel down"),
+                (egui::Key::Space, keys::MEDIA_PLAY_PAUSE, "Play / pause"),
+                (egui::Key::Comma, keys::MEDIA_REWIND, "Rewind"),
+                (egui::Key::Period, keys::MEDIA_FAST_FORWARD, "Fast forward"),
+                (egui::Key::M, keys::MUTE, "Mute"),
+                (egui::Key::Equals, keys::VOLUME_UP, "Volume up"),
+                (egui::Key::Minus, keys::VOLUME_DOWN, "Volume down"),
+            ];
+            for (key, code, name) in keys {
+                if i.key_pressed(key) {
+                    pressed.push((code, name));
+                }
+            }
+            let nums = [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+            ];
+            for (idx, key) in nums.iter().enumerate() {
+                if i.key_pressed(*key) {
+                    pressed.push((-(idx as i32) - 1, ""));
+                }
+            }
+        });
+        for (code, name) in pressed {
+            if code < 0 {
+                if modifiers_launch {
+                    let idx = (-code - 1) as usize;
+                    if let Some(sc) = self.cfg.shortcuts.get(idx).cloned() {
+                        self.launch(&sc);
+                    }
+                }
+            } else if !(code == keys::MUTE
+                && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift))
+            {
+                self.send_key(code, name);
+            }
+        }
+    }
+
+    pub fn set_mini(&mut self, ctx: &egui::Context, mini: bool) {
+        if self.mini == mini {
+            return;
+        }
+        let current_size = ctx.input(|i| {
+            i.viewport()
+                .inner_rect
+                .map(|r| r.size())
+                .unwrap_or(Vec2::new(412.0, 700.0))
+        });
+        let current_pos = ctx.input(|i| {
+            i.viewport()
+                .outer_rect
+                .map(|r| r.min)
+                .unwrap_or(Pos2::new(self.cfg.mini.x, self.cfg.mini.y))
+        });
+        if mini {
+            self.full_geom = Some((current_pos, current_size));
+            self.mini = true;
+            self.mini_collapsed = false;
+            self.cfg.mini.collapsed = false;
+            self.apply_mini_chrome(ctx, true);
+            let target = self.mini_target(ctx);
+            self.window_anim = Some(WindowAnim {
+                started: Instant::now(),
+                duration: 0.42,
+                from_size: current_size,
+                to_size: Vec2::new(target.0.w, target.0.h),
+                from_pos: current_pos,
+                to_pos: Pos2::new(target.1.x, target.1.y),
+            });
+        } else {
+            self.mini = false;
+            self.mini_collapsed = false;
+            let (pos, size) = self
+                .full_geom
+                .unwrap_or((Pos2::new(80.0, 40.0), Vec2::new(412.0, 680.0)));
+            self.apply_mini_chrome(ctx, false);
+            self.window_anim = Some(WindowAnim {
+                started: Instant::now(),
+                duration: 0.42,
+                from_size: current_size,
+                to_size: size,
+                from_pos: current_pos,
+                to_pos: pos,
+            });
+        }
+        self.persist();
+        ctx.request_repaint();
+    }
+
+    fn apply_mini_chrome(&mut self, ctx: &egui::Context, mini: bool) {
+        if self.chrome_mini == mini && self.pending_view_applied {
+            // still send, chrome can drift
+        }
+        self.chrome_mini = mini;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!mini));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Transparent(mini));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(!mini));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if mini {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        if mini {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(20.0, 20.0)));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(380.0, 620.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            set_window_opacity(ctx, 255);
+            self.last_opacity = 255;
+        }
+    }
+
+    fn monitor(&self, ctx: &egui::Context) -> Monitor {
+        let size = ctx
+            .input(|i| i.viewport().monitor_size)
+            .unwrap_or(Vec2::new(1024.0, 768.0));
+        Monitor {
+            x: 0.0,
+            y: 0.0,
+            w: size.x,
+            h: size.y,
+        }
+    }
+
+    fn mini_target(&self, ctx: &egui::Context) -> (Size, Point) {
+        let dock = if matches!(self.shot_view, ShotView::MiniBar) {
+            DockEdge::Bottom
+        } else {
+            self.cfg.mini.dock
+        };
+        let size = dock::mini_size(dock, self.mini_collapsed);
+        let monitor = self.monitor(ctx);
+        let pos = dock::snap_position(
+            Point {
+                x: self.cfg.mini.x,
+                y: self.cfg.mini.y,
+            },
+            size,
+            monitor,
+            if self.cfg.mini.snap { dock } else { DockEdge::Free },
+        );
+        (size, pos)
+    }
+
+    pub fn collapse_mini(&mut self, ctx: &egui::Context, collapsed: bool) {
+        if !self.mini {
+            return;
+        }
+        self.mini_collapsed = collapsed;
+        self.cfg.mini.collapsed = collapsed;
+        let (size, pos) = self.mini_target(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.w, size.h)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(pos.x, pos.y)));
+        self.persist();
+    }
+
+    fn tick_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.pending_view_applied && self.frames >= 2 {
+            self.pending_view_applied = true;
+            if self.mini {
+                self.apply_mini_chrome(ctx, true);
+                let (size, pos) = self.mini_target(ctx);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(size.w, size.h)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(pos.x, pos.y)));
+            }
+        }
+
+        if let Some(anim) = &self.window_anim {
+            let t = dock::ease_out_cubic(anim.started.elapsed().as_secs_f32() / anim.duration);
+            let size = Vec2::new(
+                dock::lerp(anim.from_size.x, anim.to_size.x, t),
+                dock::lerp(anim.from_size.y, anim.to_size.y, t),
+            );
+            let pos = Pos2::new(
+                dock::lerp(anim.from_pos.x, anim.to_pos.x, t),
+                dock::lerp(anim.from_pos.y, anim.to_pos.y, t),
+            );
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            ctx.request_repaint();
+            if t >= 1.0 {
+                self.window_anim = None;
+            }
+        }
+
+        if self.mini {
+            let hovered = ctx.input(|i| i.pointer.hover_pos().is_some() || i.focused);
+            if hovered {
+                self.last_hover = Instant::now();
+                if self.mini_collapsed && !self.demo {
+                    // expand on hover unless screenshot wants the tab
+                    if self.screenshot_path.is_none() {
+                        self.collapse_mini(ctx, false);
+                    }
+                }
+            }
+            let idle = self.last_hover.elapsed() > Duration::from_millis(1400);
+            let want_fade = self.cfg.mini.fade_idle && idle && !hovered && self.screenshot_path.is_none();
+            let opacity = if want_fade { 92 } else { 255 };
+            if opacity != self.last_opacity {
+                set_window_opacity_from_frame(frame, opacity);
+                self.last_opacity = opacity;
+            }
+            if self.cfg.mini.fade_idle && self.screenshot_path.is_none() {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+
+            // Persist position after the user moves the window.
+            if self.window_anim.is_none() {
+                if let Some(rect) = ctx.input(|i| i.viewport().outer_rect) {
+                    let moved = (rect.min.x - self.cfg.mini.x).abs() > 1.0
+                        || (rect.min.y - self.cfg.mini.y).abs() > 1.0;
+                    if moved && ctx.input(|i| i.pointer.any_released()) {
+                        let size = dock::mini_size(self.cfg.mini.dock, self.mini_collapsed);
+                        let monitor = self.monitor(ctx);
+                        let mut dock_edge = self.cfg.mini.dock;
+                        if self.cfg.mini.snap {
+                            dock_edge = dock::nearest_dock(
+                                Point {
+                                    x: rect.min.x,
+                                    y: rect.min.y,
+                                },
+                                size,
+                                monitor,
+                            );
+                            if dock_edge == DockEdge::Free {
+                                // keep previous dock if still near an edge after resize
+                                dock_edge = dock::nearest_dock(
+                                    Point {
+                                        x: rect.min.x,
+                                        y: rect.min.y,
+                                    },
+                                    dock::mini_size(self.cfg.mini.dock, self.mini_collapsed),
+                                    monitor,
+                                );
+                            }
+                        }
+                        let new_size = dock::mini_size(dock_edge, self.mini_collapsed);
+                        let snapped = dock::snap_position(
+                            Point {
+                                x: rect.min.x,
+                                y: rect.min.y,
+                            },
+                            new_size,
+                            monitor,
+                            dock_edge,
+                        );
+                        self.cfg.mini.dock = dock_edge;
+                        self.cfg.mini.x = snapped.x;
+                        self.cfg.mini.y = snapped.y;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                            new_size.w, new_size.h,
+                        )));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(
+                            snapped.x, snapped.y,
+                        )));
+                        self.persist();
+                    } else if moved {
+                        self.cfg.mini.x = rect.min.x;
+                        self.cfg.mini.y = rect.min.y;
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot_path.clone() else {
+            return;
+        };
+        ctx.request_repaint();
+        if self.frames >= 20 && self.screenshot_sent_at == 0 {
+            self.screenshot_sent_at = self.frames;
+        }
+        if self.screenshot_sent_at > 0 && self.frames % 8 == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        }
+        let mut captured: Option<egui::ColorImage> = None;
+        ctx.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Screenshot { image, .. } = event {
+                    captured = Some((**image).clone());
+                }
+            }
+        });
+        if let Some(img) = captured {
+            save_screenshot(&path, &img);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if self.frames > 400 && self.screenshot_sent_at > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    pub fn send_list_devices(&mut self) {
+        self.send(Job::ListDevices);
+    }
+
+    pub fn send_disconnect(&mut self) {
+        self.send(Job::Disconnect(self.cfg.host_port.clone()));
+        self.cfg.selected_serial.clear();
+        self.persist();
+    }
+
+    pub fn send_pair(&mut self) {
+        self.send(Job::Pair {
+            addr: self.cfg.host_port.clone(),
+            code: self.pair_code.clone(),
+        });
+    }
+
+    pub fn send_list_packages(&mut self) {
+        self.send(Job::ListPackages {
+            serial: self.serial(),
+        });
+    }
+}
+
+impl eframe::App for RemoteApp {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.frames += 1;
+        self.drain_worker();
+        self.maybe_reconnect();
+        self.tick_hold(ctx);
+        self.tick_sleep();
+        self.tick_now_playing();
+        self.tick_window(ctx, frame);
+
+        if self.sleep_deadline.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.connecting {
+            ctx.request_repaint();
+        }
+        if let Some((_, at)) = &self.toast {
+            if at.elapsed() > Duration::from_millis(1400) {
+                self.toast = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+
+        let mut text_focused_now = false;
+        if self.mini {
+            crate::ui::draw_mini(self, ctx, &mut text_focused_now);
+        } else {
+            crate::ui::draw_full(self, ctx, &mut text_focused_now);
+        }
+        crate::ui::draw_overlays(self, ctx, &mut text_focused_now);
+
+        self.text_focused = text_focused_now;
+        self.handle_keyboard(ctx);
+        self.handle_screenshot(ctx);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.mini {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            crate::theme::BG.to_normalized_gamma_f32()
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.mini {
+            self.cfg.start_in_mini = true;
+        } else {
+            self.cfg.start_in_mini = false;
+        }
+        self.persist();
+    }
+}
+
+fn save_screenshot(path: &std::path::Path, img: &egui::ColorImage) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let (w, h) = (img.size[0] as u32, img.size[1] as u32);
+    let mut bytes = Vec::with_capacity((w * h * 4) as usize);
+    for p in img.pixels.iter() {
+        bytes.extend_from_slice(&p.to_srgba_unmultiplied());
+    }
+    if let Some(rgba) = image::RgbaImage::from_raw(w, h, bytes) {
+        if let Err(e) = rgba.save(path) {
+            eprintln!("screenshot save failed: {e}");
+        } else {
+            eprintln!("screenshot saved: {} {}x{}", path.display(), w, h);
+        }
+    }
+}
+
+fn set_window_opacity(_ctx: &egui::Context, _alpha: u8) {}
+
+fn set_window_opacity_from_frame(frame: &eframe::Frame, alpha: u8) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                set_hwnd_opacity(h.hwnd.get() as isize, alpha);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (frame, alpha);
+    }
+}
+
+#[cfg(windows)]
+fn set_hwnd_opacity(hwnd: isize, alpha: u8) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+    unsafe {
+        let hwnd = hwnd as HWND;
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as i32);
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+}
+
+// silence unused import warning on non-windows by keeping the helper
+#[allow(dead_code)]
+fn _keep() {
+    let _ = Duration::from_millis(1);
+}
