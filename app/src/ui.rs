@@ -301,35 +301,58 @@ fn now_playing_strip(app: &RemoteApp, ui: &mut egui::Ui) {
 
 fn remote_body(app: &mut RemoteApp, ui: &mut egui::Ui) {
     let w = ui.available_width();
-    let gap = 10.0;
-    ui.vertical_centered(|ui| {
-        let hit = widgets::dpad(ui, (w * 0.62).clamp(170.0, 240.0));
+    let gap = 12.0;
+    // Large Back/Home/Menu stack left of the D-pad (most-used controls),
+    // D-pad nudged right, one transport row underneath.
+    let stack_btn = (w * 0.19).clamp(56.0, 76.0);
+    let dpad_size = (w - stack_btn - gap - 8.0).clamp(170.0, 260.0);
+    let total_w = stack_btn + gap + dpad_size;
+    ui.horizontal(|ui| {
+        ui.add_space(((w - total_w) * 0.5).max(0.0));
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.vertical(|ui| {
+            ui.set_width(stack_btn);
+            let stack_h = stack_btn * 3.0 + gap * 2.0;
+            ui.add_space(((dpad_size - stack_h) * 0.5).max(0.0));
+            ui.spacing_mut().item_spacing.y = gap;
+            big_key_btn(app, ui, "back", Icon::Back, "Back", stack_btn, keys::BACK);
+            big_key_btn(app, ui, "home", Icon::Home, "Home", stack_btn, keys::HOME);
+            big_key_btn(app, ui, "menu", Icon::Menu, "Menu", stack_btn, keys::MENU);
+        });
+        let hit = widgets::dpad(ui, dpad_size);
         apply_dpad(app, hit);
     });
     ui.add_space(14.0);
-    // Circle outline buttons, icon-only with tooltips (Aurora OLED).
     let btn = ((w - gap * 4.0) / 5.0).clamp(44.0, 58.0);
     let row_w = btn * 5.0 + gap * 4.0;
-    let indent = ((w - row_w) * 0.5).max(0.0);
     ui.horizontal(|ui| {
-        ui.add_space(indent);
+        ui.add_space(((w - row_w) * 0.5).max(0.0));
         ui.spacing_mut().item_spacing.x = gap;
         key_btn(app, ui, "power", Icon::Power, "Power", POWER, Vec2::splat(btn), keys::POWER);
-        key_btn(app, ui, "home", Icon::Home, "Home", theme::BTN, Vec2::splat(btn), keys::HOME);
-        key_btn(app, ui, "back", Icon::Back, "Back", theme::BTN, Vec2::splat(btn), keys::BACK);
-        key_btn(app, ui, "menu", Icon::Menu, "Menu", theme::BTN, Vec2::splat(btn), keys::MENU);
-        key_btn(app, ui, "search", Icon::Search, "Search", theme::BTN, Vec2::splat(btn), keys::SEARCH);
-    });
-    ui.add_space(10.0);
-    let row3_w = btn * 4.0 + gap * 3.0;
-    ui.horizontal(|ui| {
-        ui.add_space(((w - row3_w) * 0.5).max(0.0));
-        ui.spacing_mut().item_spacing.x = gap;
         key_btn(app, ui, "rew", Icon::Rewind, "Rewind", theme::BTN, Vec2::splat(btn), keys::MEDIA_REWIND);
         key_btn(app, ui, "play", Icon::PlayPause, "Play / Pause", PLAY, Vec2::splat(btn), keys::MEDIA_PLAY_PAUSE);
-        key_btn(app, ui, "stop", Icon::Stop, "Stop", theme::BTN, Vec2::splat(btn), keys::MEDIA_STOP);
         key_btn(app, ui, "ff", Icon::Forward, "Fast-forward", theme::BTN, Vec2::splat(btn), keys::MEDIA_FAST_FORWARD);
+        key_btn(app, ui, "search", Icon::Search, "Search", theme::BTN, Vec2::splat(btn), keys::SEARCH);
     });
+}
+
+/// Large circle button with a proportionally larger icon, for the
+/// Back/Home/Menu stack beside the D-pad.
+fn big_key_btn(
+    app: &mut RemoteApp,
+    ui: &mut egui::Ui,
+    id: &str,
+    icon: Icon,
+    label: &str,
+    size: f32,
+    code: i32,
+) {
+    let mut style = ButtonStyle::icon(icon, theme::BTN);
+    style.icon_size = size * 0.42;
+    let resp = widgets::remote_button(ui, id, Vec2::splat(size), style);
+    if resp.on_hover_text(label).clicked() {
+        app.send_key(code, keys::key_name(code));
+    }
 }
 
 fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool) {
@@ -419,7 +442,7 @@ fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool)
                                 let add = widgets::remote_button(
                                     ui,
                                     "tile_add",
-                                    Vec2::new(tile_w, 56.0),
+                                    Vec2::splat(tile_w),
                                     ButtonStyle::icon(Icon::Plus, theme::BTN),
                                 );
                                 if add.on_hover_text("Add a shortcut").clicked() {
@@ -983,7 +1006,7 @@ fn shortcut_tile(
     width: f32,
     icon: Option<egui::TextureId>,
 ) -> egui::Response {
-    let size = Vec2::new(width, 56.0);
+    let size = Vec2::splat(width);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let id = egui::Id::new(("shortcut-tile", idx));
     let hover = ui.ctx().animate_bool(id.with("hover"), response.hovered());
@@ -996,7 +1019,7 @@ fn shortcut_tile(
     );
     if let Some(tex) = icon {
         // Real app icon instead of the name; name lives in the tooltip.
-        let side = 44.0;
+        let side = (width * 0.62).clamp(40.0, 72.0);
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
         ui.painter().image(
             tex,
