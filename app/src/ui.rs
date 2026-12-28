@@ -14,6 +14,7 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
     egui::CentralPanel::default()
         .frame(egui::Frame::none().fill(BG).inner_margin(10.0))
         .show(ctx, |ui| {
+            ui.set_opacity(app.transition_alpha);
             let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if app.scroll_apps {
                 scroll = scroll.vertical_scroll_offset(360.0);
@@ -546,6 +547,7 @@ pub fn draw_mini(app: &mut RemoteApp, ctx: &egui::Context, _text_focused: &mut b
     egui::CentralPanel::default()
         .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
         .show(ctx, |ui| {
+            ui.set_opacity(app.transition_alpha);
             let rect = ui.max_rect();
             if app.mini_collapsed {
                 draw_mini_tab(app, ui, rect, dock_edge);
