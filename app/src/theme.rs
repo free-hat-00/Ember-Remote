@@ -21,9 +21,14 @@ pub const BAD: Color32 = Color32::from_rgb(232, 84, 74);
 pub const LINE: Color32 = Color32::from_rgb(48, 56, 76);
 
 pub fn apply(ctx: &egui::Context) {
+    // egui defaults to the Windows theme. On a light desktop that replaces our
+    // dark style and leaves text fields, buttons, and combo boxes white.
+    ctx.set_theme(egui::ThemePreference::Dark);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = CARD;
+    visuals.extreme_bg_color = Color32::from_rgb(16, 18, 26);
     visuals.override_text_color = Some(TEXT);
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
