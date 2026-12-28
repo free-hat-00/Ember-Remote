@@ -1,8 +1,10 @@
-# Firestick Remote
+# Ember
+
+<img src="app/assets/icon.png" width="96" alt="Ember icon">
 
 A Windows desktop remote for Amazon Fire TV / Firestick. It talks to the stick over ADB on your local network.
 
-![Firestick Remote](docs/screenshot.png)
+![Ember](docs/screenshot.png)
 
 ## Build and run on Windows
 

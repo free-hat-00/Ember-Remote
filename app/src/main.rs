@@ -72,11 +72,20 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([w, h])
         .with_min_inner_size(if start_mini { [20.0, 20.0] } else { [320.0, 480.0] })
-        .with_title("Firestick Remote")
+        .with_title("Ember")
         .with_transparent(start_mini)
         .with_decorations(!start_mini);
     if start_mini {
         viewport = viewport.with_always_on_top().with_resizable(false);
+    }
+    if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon.png")) {
+        let rgba = img.to_rgba8();
+        let (iw, ih) = rgba.dimensions();
+        viewport = viewport.with_icon(egui::IconData {
+            rgba: rgba.into_raw(),
+            width: iw,
+            height: ih,
+        });
     }
     if screenshot_mode {
         viewport = viewport.with_active(false);
@@ -101,7 +110,7 @@ fn main() -> eframe::Result<()> {
     }
 
     eframe::run_native(
-        "Firestick Remote",
+        "Ember",
         options,
         Box::new(move |cc| Ok(Box::new(RemoteApp::new(cc, opts)))),
     )

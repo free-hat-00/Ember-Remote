@@ -91,7 +91,7 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
 fn header(app: &mut RemoteApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("FIRESTICK REMOTE")
+            RichText::new("EMBER")
                 .size(10.0)
                 .color(MUTED)
                 .strong(),
