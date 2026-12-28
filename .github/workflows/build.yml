@@ -43,9 +43,18 @@ jobs:
           path: app/target/release/ember.exe
           if-no-files-found: error
 
-      - name: Attach exe to GitHub Release (tags)
+      # Draft first, attach the exe, then publish: required for
+      # immutable releases (assets can't be added after publishing).
+      - name: Create draft release with exe (tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
           files: app/target/release/ember.exe
           generate_release_notes: true
+
+      - name: Publish release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ github.ref_name }}" --draft=false
