@@ -196,7 +196,10 @@ pub fn parse_now_playing(text: &str) -> NowPlaying {
 
     let mut best: Option<MediaSession> = None;
     for session in sessions {
-        if ignored_media_package(&session.package) || session.title.is_empty() {
+        // Idle/stopped sessions linger with stale titles (e.g. Fire TV's
+        // com.amazon.firebat sits at state=0 titled "PrimeVideo" forever);
+        // only Playing/Paused sessions count as now playing.
+        if ignored_media_package(&session.package) || session.title.is_empty() || session.rank < 2 {
             continue;
         }
         let take = match &best {
@@ -326,7 +329,9 @@ fn is_blank_meta(value: &str) -> bool {
 fn friendly_app_name(pkg: &str) -> String {
     let known = match pkg {
         "com.netflix.ninja" => "Netflix",
-        "com.amazon.amazonvideo.livingroom" | "com.amazon.avod" => "Prime Video",
+        "com.amazon.amazonvideo.livingroom" | "com.amazon.avod" | "com.amazon.firebat" => {
+            "Prime Video"
+        }
         "com.google.android.youtube.tv" | "com.amazon.firetv.youtube" => "YouTube",
         "com.disney.disneyplus" | "com.disney.disneyplus-firetv" => "Disney+",
         "com.hulu.plus" | "com.hulu.livingroomplus" => "Hulu",
@@ -983,6 +988,15 @@ Sessions Stack - have 2 sessions:
         );
         assert!(!info.title.contains("size="));
         assert!(!info.title.contains("description="));
+    }
+
+    #[test]
+    fn parse_now_playing_ignores_idle_firebat_session() {
+        // Real Fire TV dump shape: firebat lingers idle titled PrimeVideo.
+        let dump = "package=com.amazon.firebat\nstate=PlaybackState {state=0, position=0}\nmetadata: size=7, description=PrimeVideo, null, null\n";
+        let info = parse_now_playing(dump);
+        assert!(info.title.is_empty());
+        assert!(info.app.is_empty());
     }
 
     #[test]
