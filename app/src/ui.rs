@@ -643,7 +643,12 @@ pub fn draw_mini(app: &mut RemoteApp, ctx: &egui::Context, _text_focused: &mut b
                 rect.shrink(2.0),
                 18.0,
                 theme::with_alpha(BODY, 0.35 + 0.65 * appear),
-                Stroke::new(1.2_f32, theme::LINE),
+                Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.16)),
+            );
+            theme::paint_aurora_glow(
+                ui.painter(),
+                rect.center(),
+                rect.width().max(rect.height()) * 0.42,
             );
             if dock::is_horizontal(dock_edge) {
                 draw_mini_bar(app, ui, rect);
@@ -656,7 +661,13 @@ pub fn draw_mini(app: &mut RemoteApp, ctx: &egui::Context, _text_focused: &mut b
 fn draw_mini_tab(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect, dock_edge: DockEdge) {
     let resp = ui.allocate_rect(rect, Sense::click_and_drag());
     let pill = rect.shrink(4.0);
-    ui.painter().rect(pill, 16.0, ACCENT, Stroke::NONE);
+    ui.painter().rect(
+        pill,
+        16.0,
+        theme::with_alpha(Color32::BLACK, 0.9),
+        Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.22)),
+    );
+    theme::paint_gradient_circle(ui.painter(), pill.center(), 13.0);
     let icon = if dock::is_horizontal(dock_edge) {
         Icon::Up
     } else {
@@ -665,8 +676,8 @@ fn draw_mini_tab(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect, dock_edge: 
     icons::paint(
         ui.painter(),
         icon,
-        Rect::from_center_size(pill.center(), Vec2::splat(18.0)),
-        Color32::from_rgb(28, 18, 6),
+        Rect::from_center_size(pill.center(), Vec2::splat(14.0)),
+        Color32::WHITE,
     );
     if resp.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -707,11 +718,11 @@ fn draw_mini_vertical(app: &mut RemoteApp, ui: &mut egui::Ui, rect: Rect) {
         mini_chrome_row(app, ui);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            key_btn(app, ui, "m_back", Icon::Back, "", theme::BTN, Vec2::new(40.0, 34.0), keys::BACK);
-            key_btn(app, ui, "m_home", Icon::Home, "", theme::BTN, Vec2::new(40.0, 34.0), keys::HOME);
-            key_btn(app, ui, "m_play", Icon::PlayPause, "", PLAY, Vec2::new(40.0, 34.0), keys::MEDIA_PLAY_PAUSE);
-            hold_btn(app, ui, "m_vd", Icon::VolDown, "", theme::BTN, Vec2::new(40.0, 34.0), keys::VOLUME_DOWN);
-            hold_btn(app, ui, "m_vu", Icon::VolUp, "", theme::BTN, Vec2::new(40.0, 34.0), keys::VOLUME_UP);
+            key_btn(app, ui, "m_back", Icon::Back, "", theme::BTN, Vec2::splat(38.0), keys::BACK);
+            key_btn(app, ui, "m_home", Icon::Home, "", theme::BTN, Vec2::splat(38.0), keys::HOME);
+            key_btn(app, ui, "m_play", Icon::PlayPause, "", PLAY, Vec2::splat(38.0), keys::MEDIA_PLAY_PAUSE);
+            hold_btn(app, ui, "m_vd", Icon::VolDown, "", theme::BTN, Vec2::splat(38.0), keys::VOLUME_DOWN);
+            hold_btn(app, ui, "m_vu", Icon::VolUp, "", theme::BTN, Vec2::splat(38.0), keys::VOLUME_UP);
         });
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
@@ -777,7 +788,7 @@ fn mini_fav(app: &mut RemoteApp, ui: &mut egui::Ui, slot: usize) {
                 rect,
                 10.0,
                 theme::tile_color(idx),
-                Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.10)),
+                Stroke::new(1.0_f32, theme::with_alpha(Color32::WHITE, 0.16)),
             );
             let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(28.0));
             ui.painter().image(
