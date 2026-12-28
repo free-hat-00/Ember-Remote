@@ -118,6 +118,9 @@ pub struct RemoteApp {
     icon_textures: HashMap<String, egui::TextureHandle>,
     icons_requested: HashSet<String>,
     reconnect_attempted: bool,
+    last_reconnect_try: Instant,
+    reconnect_backoff: Duration,
+    last_device_check: Instant,
     last_opacity: u8,
     pending_view_applied: bool,
 }
@@ -241,6 +244,9 @@ impl RemoteApp {
             icon_textures,
             icons_requested: HashSet::new(),
             reconnect_attempted: opts.demo,
+            last_reconnect_try: Instant::now() - Duration::from_secs(60),
+            reconnect_backoff: Duration::from_secs(5),
+            last_device_check: Instant::now(),
             last_opacity: 255,
             pending_view_applied: false,
         };
@@ -264,13 +270,17 @@ impl RemoteApp {
         if self.demo {
             return "192.168.1.50:5555".into();
         }
-        if !self.cfg.selected_serial.is_empty()
-            && self
+        if !self.cfg.selected_serial.is_empty() {
+            // Pinned: once a device is chosen, never silently fall back to
+            // some other adb device that happens to be attached.
+            if self
                 .devices
                 .iter()
                 .any(|d| d.serial == self.cfg.selected_serial && d.state == "device")
-        {
-            return self.cfg.selected_serial.clone();
+            {
+                return self.cfg.selected_serial.clone();
+            }
+            return String::new();
         }
         if let Some(d) = self.devices.iter().find(|d| d.state == "device") {
             return d.serial.clone();
@@ -475,6 +485,7 @@ impl RemoteApp {
                 WorkerMsg::Packages(pkgs) => self.discovered = pkgs,
                 WorkerMsg::Connected { serial, host } => {
                     self.connecting = false;
+                    self.reconnect_backoff = Duration::from_secs(5);
                     self.cfg.selected_serial = serial;
                     self.cfg.host_port = host;
                     config::remember_device(&mut self.cfg);
@@ -562,6 +573,33 @@ impl RemoteApp {
             self.send(Job::NowPlaying {
                 serial: self.serial(),
             });
+        }
+    }
+
+    /// Mid-session drop recovery: if the stick vanishes (sleep, Wi-Fi
+    /// hiccup), keep retrying the saved host with backoff instead of
+    /// sitting apparently-connected forever. While connected, refresh
+    /// the device list periodically so a drop is noticed at all.
+    fn tick_reconnect(&mut self) {
+        if self.demo || !self.cfg.auto_reconnect || self.cfg.host_port.trim().is_empty() {
+            return;
+        }
+        if self.connected() {
+            if self.last_device_check.elapsed() >= Duration::from_secs(20) {
+                self.last_device_check = Instant::now();
+                self.send(Job::ListDevices);
+            }
+            return;
+        }
+        if self.connecting && self.last_reconnect_try.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        if self.last_reconnect_try.elapsed() >= self.reconnect_backoff {
+            self.last_reconnect_try = Instant::now();
+            self.reconnect_backoff =
+                (self.reconnect_backoff * 2).min(Duration::from_secs(60));
+            self.connecting = true;
+            self.send(Job::Connect(self.cfg.host_port.clone()));
         }
     }
 
@@ -1062,6 +1100,8 @@ impl eframe::App for RemoteApp {
         self.frames += 1;
         self.drain_worker(ctx);
         self.maybe_reconnect();
+        self.tick_reconnect();
+        ctx.request_repaint_after(Duration::from_secs(4));
         self.tick_hold(ctx);
         self.tick_sleep();
         self.tick_now_playing();

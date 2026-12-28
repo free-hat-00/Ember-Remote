@@ -1,9 +1,10 @@
 //! ADB discovery, command generation, parsers, and the background worker.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -102,6 +103,19 @@ pub fn resolve_activity_shell(package: &str) -> String {
 
 pub fn am_start_shell(activity: &str) -> String {
     format!("am start -n {activity}")
+}
+
+/// Activity components look like `com.example.app/.MainActivity`.
+/// Anything else never reaches a shell command.
+pub fn valid_activity(activity: &str) -> bool {
+    let Some((pkg, cls)) = activity.split_once('/') else {
+        return false;
+    };
+    crate::app_icons::valid_package(pkg)
+        && !cls.is_empty()
+        && cls
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))
 }
 
 pub fn monkey_shell(package: &str) -> String {
@@ -410,30 +424,86 @@ fn adb_version_output(adb: &Path) -> Option<String> {
     }
 }
 
+/// Run adb with a hard timeout. A sleeping/unreachable stick must never
+/// wedge the single worker thread (and every queued key behind it).
+fn run_with_timeout(
+    adb: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+    let mut child = Command::new(adb)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run {}: {e}", adb.display()))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = err_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "adb timed out after {}s ({})",
+                        timeout.as_secs(),
+                        args.join(" ")
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("adb wait failed: {e}")),
+        }
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok((status.success(), stdout, stderr))
+}
+
 pub fn run_adb(adb: &Path, args: &[String]) -> (bool, String) {
-    match Command::new(adb).args(args).output() {
-        Ok(out) => {
-            let mut text = String::from_utf8_lossy(&out.stdout).to_string();
-            let err = String::from_utf8_lossy(&out.stderr).to_string();
+    run_adb_timeout(adb, args, Duration::from_secs(10))
+}
+
+pub fn run_adb_timeout(adb: &Path, args: &[String], timeout: Duration) -> (bool, String) {
+    match run_with_timeout(adb, args, timeout) {
+        Ok((ok, stdout, stderr)) => {
+            let mut text = String::from_utf8_lossy(&stdout).to_string();
+            let err = String::from_utf8_lossy(&stderr).to_string();
             if !err.trim().is_empty() {
                 if !text.is_empty() && !text.ends_with('\n') {
                     text.push('\n');
                 }
                 text.push_str(err.trim());
             }
-            (out.status.success(), text.trim().to_string())
+            (ok, text.trim().to_string())
         }
-        Err(e) => (false, format!("could not run {}: {e}", adb.display())),
+        Err(e) => (false, e),
     }
 }
 
 pub fn run_adb_bytes(adb: &Path, args: &[String]) -> (bool, Vec<u8>, String) {
-    match Command::new(adb).args(args).output() {
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            (out.status.success(), out.stdout, err)
+    match run_with_timeout(adb, args, Duration::from_secs(30)) {
+        Ok((ok, stdout, stderr)) => {
+            (ok, stdout, String::from_utf8_lossy(&stderr).trim().to_string())
         }
-        Err(e) => (false, Vec::new(), format!("could not run {}: {e}", adb.display())),
+        Err(e) => (false, Vec::new(), e),
     }
 }
 
@@ -472,19 +542,46 @@ pub fn worker_loop(rx: Receiver<Job>, tx: Sender<WorkerMsg>) {
     let mut adb = find_adb();
     report_adb(&adb, &tx);
 
-    while let Ok(job) = rx.recv() {
-        if matches!(job, Job::DetectAdb) {
-            adb = find_adb();
-            report_adb(&adb, &tx);
-            continue;
+    while let Ok(first) = rx.recv() {
+        // Drain whatever queued up behind it so stale work can be dropped:
+        // hold-to-repeat fires every 110ms, faster than adb calls complete,
+        // and queued repeats must not keep firing after the button is up.
+        let mut queue = vec![first];
+        while let Ok(job) = rx.try_recv() {
+            queue.push(job);
         }
-        let Some(adb_path) = adb.clone() else {
-            let _ = tx.send(WorkerMsg::Log(
-                "No ADB available — install platform-tools or set the ADB environment variable.".into(),
-            ));
-            continue;
-        };
-        handle_job(&adb_path, job, &tx);
+        let mut jobs: Vec<Job> = Vec::with_capacity(queue.len());
+        for (i, job) in queue.iter().enumerate() {
+            let superseded = match job {
+                // Keep only the last of a run of identical key jobs.
+                Job::Key { serial, code, .. } => matches!(
+                    queue.get(i + 1),
+                    Some(Job::Key { serial: s2, code: c2, .. }) if s2 == serial && c2 == code
+                ),
+                // A newer now-playing poll makes this one pointless.
+                Job::NowPlaying { .. } => queue[i + 1..]
+                    .iter()
+                    .any(|j| matches!(j, Job::NowPlaying { .. })),
+                _ => false,
+            };
+            if !superseded {
+                jobs.push(job.clone());
+            }
+        }
+        for job in jobs {
+            if matches!(job, Job::DetectAdb) {
+                adb = find_adb();
+                report_adb(&adb, &tx);
+                continue;
+            }
+            let Some(adb_path) = adb.clone() else {
+                let _ = tx.send(WorkerMsg::Log(
+                    "No ADB available — install platform-tools or set the ADB environment variable.".into(),
+                ));
+                continue;
+            };
+            handle_job(&adb_path, job, &tx);
+        }
     }
 }
 
@@ -596,7 +693,11 @@ fn handle_job(adb: &Path, job: Job, tx: &Sender<WorkerMsg>) {
                 ));
                 return;
             }
-            let (ok, out) = adb_shell(adb, &serial, &keyevent_shell(code));
+            let (ok, out) = run_adb_timeout(
+                adb,
+                &["-s".into(), serial.clone(), "shell".into(), keyevent_shell(code)],
+                Duration::from_secs(4),
+            );
             if ok {
                 let _ = tx.send(WorkerMsg::CommandOk(name));
             } else {
@@ -613,7 +714,11 @@ fn handle_job(adb: &Path, job: Job, tx: &Sender<WorkerMsg>) {
             }
             let (ok, out) = adb_shell(adb, &serial, &input_text_shell(&text));
             if ok {
-                let _ = tx.send(WorkerMsg::Log(format!("Sent text: {text}")));
+                // Never log the text itself: passwords get typed through here.
+                let _ = tx.send(WorkerMsg::Log(format!(
+                    "Sent text ({} chars).",
+                    text.chars().count()
+                )));
                 let _ = tx.send(WorkerMsg::CommandOk("Typed on TV".into()));
             } else {
                 let _ = tx.send(WorkerMsg::CommandFailed(format!("Send text failed: {out}")));
@@ -825,7 +930,7 @@ fn fetch_one_icon(adb: &Path, serial: &str, package: &str) -> Result<(), String>
         // Fallback: pull the APK and extract locally.
         let tmp = app_icons::cache_dir().join(format!(".{package}.apk.tmp"));
         if std::fs::create_dir_all(app_icons::cache_dir()).is_ok() {
-            let (ok, out) = run_adb(
+            let (ok, out) = run_adb_timeout(
                 adb,
                 &[
                     "-s".into(),
@@ -834,6 +939,7 @@ fn fetch_one_icon(adb: &Path, serial: &str, package: &str) -> Result<(), String>
                     apk.clone(),
                     tmp.to_string_lossy().to_string(),
                 ],
+                Duration::from_secs(120),
             );
             if ok {
                 let pulled = std::fs::read(&tmp).unwrap_or_default();
@@ -876,6 +982,14 @@ fn launch_app(
         notify(format!("{label}: no package set."));
         return;
     }
+    if !crate::app_icons::valid_package(package.trim()) {
+        notify(format!("{label}: invalid package name, not launching."));
+        return;
+    }
+    if !activity.trim().is_empty() && !valid_activity(activity.trim()) {
+        notify(format!("{label}: invalid activity, not launching."));
+        return;
+    }
     let target_activity = if !activity.trim().is_empty() {
         activity.trim().to_string()
     } else {
@@ -895,7 +1009,7 @@ fn launch_app(
             resolved
         }
     };
-    if !target_activity.is_empty() {
+    if !target_activity.is_empty() && valid_activity(&target_activity) {
         let (ok, out) = adb_shell(adb, serial, &am_start_shell(&target_activity));
         if ok && !out.to_lowercase().contains("error") {
             notify(format!("Opening {label}…"));
@@ -988,6 +1102,16 @@ Sessions Stack - have 2 sessions:
         );
         assert!(!info.title.contains("size="));
         assert!(!info.title.contains("description="));
+    }
+
+    #[test]
+    fn activity_validation() {
+        assert!(valid_activity("com.amazon.tv.launcher/.ui.SettingsActivity"));
+        assert!(valid_activity("com.example.app/com.example.app.Main"));
+        assert!(!valid_activity("com.example.app/.Main; rm -rf /"));
+        assert!(!valid_activity("not-an-activity"));
+        assert!(!valid_activity("com.example.app/"));
+        assert!(!valid_activity("/.Main"));
     }
 
     #[test]

@@ -165,6 +165,22 @@ pub fn config_path() -> PathBuf {
             return PathBuf::from(override_path);
         }
     }
+    // Existing portable config next to the exe wins, so current setups
+    // carry over untouched.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("firestick-remote.json");
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    // Fresh installs live in %APPDATA%\Ember (survives exe moves/updates).
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.trim().is_empty() {
+            return PathBuf::from(appdata).join("Ember").join("firestick-remote.json");
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let p = dir.join("firestick-remote.json");
@@ -188,19 +204,33 @@ pub fn load_config() -> Config {
     load_config_from(&config_path())
 }
 
+fn parse_config(text: &str) -> Option<Config> {
+    let mut cfg = serde_json::from_str::<Config>(text).ok()?;
+    if cfg.shortcuts.is_empty() {
+        cfg.shortcuts = default_shortcuts();
+    }
+    for (slot, fav) in cfg.mini.favorites.iter_mut().enumerate() {
+        if *fav >= cfg.shortcuts.len() {
+            *fav = slot.min(cfg.shortcuts.len().saturating_sub(1));
+        }
+    }
+    Some(cfg)
+}
+
 pub fn load_config_from(path: &Path) -> Config {
     if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(mut cfg) = serde_json::from_str::<Config>(&text) {
-            if cfg.shortcuts.is_empty() {
-                cfg.shortcuts = default_shortcuts();
-            }
-            for (slot, fav) in cfg.mini.favorites.iter_mut().enumerate() {
-                if *fav >= cfg.shortcuts.len() {
-                    *fav = slot.min(cfg.shortcuts.len().saturating_sub(1));
-                }
-            }
+        if let Some(cfg) = parse_config(&text) {
             return cfg;
         }
+        // Corrupt config: recover from the .bak save_config keeps, and
+        // preserve the corrupt file instead of silently resetting.
+        let bak = path.with_extension("json.bak");
+        if let Ok(bak_text) = std::fs::read_to_string(&bak) {
+            if let Some(cfg) = parse_config(&bak_text) {
+                return cfg;
+            }
+        }
+        let _ = std::fs::copy(path, path.with_extension("json.corrupt"));
     }
     Config::default()
 }
@@ -216,7 +246,20 @@ pub fn save_config_to(path: &Path, cfg: &Config) {
         }
     }
     if let Ok(text) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(path, text);
+        // Atomic: write a temp file, keep the previous config as .bak,
+        // then rename over. A crash mid-write can't truncate the config.
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            if path.is_file() {
+                let _ = std::fs::copy(path, path.with_extension("json.bak"));
+            }
+            if std::fs::rename(&tmp, path).is_err() {
+                // Rename can fail across volumes / locked files on Windows;
+                // fall back to a direct write rather than losing the save.
+                let _ = std::fs::copy(&tmp, path);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
 }
 
@@ -283,6 +326,22 @@ mod tests {
         assert!(move_shortcut(&mut items, 0, 2));
         assert_eq!(items[2].label, first);
         assert_ne!(items[0].label, first);
+    }
+
+    #[test]
+    fn corrupt_config_recovers_from_backup() {
+        let dir = std::env::temp_dir().join("ember-config-recovery-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("firestick-remote.json");
+        let mut cfg = Config::default();
+        cfg.host_port = "10.0.0.9:5555".into();
+        save_config_to(&path, &cfg);
+        cfg.host_port = "10.0.0.10:5555".into();
+        save_config_to(&path, &cfg); // .bak now holds the .9 config
+        std::fs::write(&path, "{ not json").unwrap();
+        let loaded = load_config_from(&path);
+        assert_eq!(loaded.host_port, "10.0.0.9:5555");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
