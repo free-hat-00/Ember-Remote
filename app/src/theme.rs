@@ -2,23 +2,27 @@
 
 use eframe::egui::{self, Color32, FontId, TextStyle};
 
-pub const BG: Color32 = Color32::from_rgb(12, 14, 20);
-pub const BODY: Color32 = Color32::from_rgb(18, 21, 30);
-pub const CARD: Color32 = Color32::from_rgb(26, 30, 42);
-pub const CARD_HI: Color32 = Color32::from_rgb(34, 40, 56);
-pub const BTN: Color32 = Color32::from_rgb(42, 49, 68);
-pub const BTN_HI: Color32 = Color32::from_rgb(58, 68, 94);
-pub const BTN_PRESS: Color32 = Color32::from_rgb(32, 37, 52);
-pub const ACCENT: Color32 = Color32::from_rgb(255, 154, 31);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(196, 112, 18);
-pub const POWER: Color32 = Color32::from_rgb(196, 52, 52);
-pub const PLAY: Color32 = Color32::from_rgb(46, 158, 98);
-pub const TEXT: Color32 = Color32::from_rgb(240, 243, 248);
-pub const MUTED: Color32 = Color32::from_rgb(148, 156, 176);
+// Aurora OLED: true-black base, hairline outlines, aurora accent light.
+pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
+pub const BODY: Color32 = Color32::from_rgb(4, 5, 9);
+pub const CARD: Color32 = Color32::from_rgb(10, 12, 19);
+pub const CARD_HI: Color32 = Color32::from_rgb(18, 21, 32);
+pub const BTN: Color32 = Color32::from_rgb(8, 10, 16);
+pub const BTN_HI: Color32 = Color32::from_rgb(22, 26, 40);
+pub const BTN_PRESS: Color32 = Color32::from_rgb(16, 20, 34);
+pub const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(20, 140, 128);
+pub const AURORA_GREEN: Color32 = Color32::from_rgb(52, 235, 170);
+pub const AURORA_BLUE: Color32 = Color32::from_rgb(56, 140, 250);
+pub const AURORA_VIOLET: Color32 = Color32::from_rgb(150, 92, 246);
+pub const POWER: Color32 = Color32::from_rgb(120, 32, 38);
+pub const PLAY: Color32 = Color32::from_rgb(14, 90, 84);
+pub const TEXT: Color32 = Color32::from_rgb(242, 245, 250);
+pub const MUTED: Color32 = Color32::from_rgb(138, 146, 164);
 pub const OK: Color32 = Color32::from_rgb(61, 220, 132);
 pub const WARN: Color32 = Color32::from_rgb(240, 180, 41);
 pub const BAD: Color32 = Color32::from_rgb(232, 84, 74);
-pub const LINE: Color32 = Color32::from_rgb(48, 56, 76);
+pub const LINE: Color32 = Color32::from_rgb(42, 48, 64);
 
 pub fn apply(ctx: &egui::Context) {
     // egui defaults to the Windows theme. On a light desktop that replaces our
@@ -28,7 +32,7 @@ pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
     visuals.window_fill = CARD;
-    visuals.extreme_bg_color = Color32::from_rgb(16, 18, 26);
+    visuals.extreme_bg_color = Color32::from_rgb(6, 7, 12);
     visuals.override_text_color = Some(TEXT);
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
@@ -58,15 +62,16 @@ pub fn apply(ctx: &egui::Context) {
 }
 
 pub fn tile_color(i: usize) -> Color32 {
+    // Dark OLED tiles with a faint brand tint, not saturated blocks.
     const COLORS: [Color32; 8] = [
-        Color32::from_rgb(214, 32, 42),
-        Color32::from_rgb(0, 113, 235),
-        Color32::from_rgb(17, 52, 140),
-        Color32::from_rgb(120, 60, 200),
-        Color32::from_rgb(0, 150, 86),
-        Color32::from_rgb(210, 120, 20),
-        Color32::from_rgb(40, 140, 160),
-        Color32::from_rgb(90, 90, 110),
+        Color32::from_rgb(38, 14, 18),
+        Color32::from_rgb(10, 26, 48),
+        Color32::from_rgb(12, 20, 44),
+        Color32::from_rgb(30, 18, 52),
+        Color32::from_rgb(10, 36, 28),
+        Color32::from_rgb(42, 28, 12),
+        Color32::from_rgb(10, 34, 42),
+        Color32::from_rgb(24, 26, 34),
     ];
     COLORS[i % COLORS.len()]
 }
@@ -84,4 +89,64 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 pub fn with_alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+/// Aurora gradient: green -> teal -> blue -> violet. `t` in 0..=1.
+pub fn aurora_color(t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.34 {
+        lerp_color(AURORA_GREEN, ACCENT, t / 0.34)
+    } else if t < 0.67 {
+        lerp_color(ACCENT, AURORA_BLUE, (t - 0.34) / 0.33)
+    } else {
+        lerp_color(AURORA_BLUE, AURORA_VIOLET, (t - 0.67) / 0.33)
+    }
+}
+
+/// Soft aurora glow: layered translucent discs, teal left / violet right.
+pub fn paint_aurora_glow(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
+    for (offset, color) in [
+        (egui::vec2(-radius * 0.35, 0.0), ACCENT),
+        (egui::vec2(radius * 0.35, 0.0), AURORA_VIOLET),
+    ] {
+        for i in (1..=10).rev() {
+            let f = i as f32 / 10.0;
+            painter.circle_filled(
+                center + offset,
+                radius * f,
+                with_alpha(color, 0.016 * (1.0 - f) + 0.004),
+            );
+        }
+    }
+}
+
+/// Circle filled with a left-to-right aurora gradient (triangle-fan mesh).
+pub fn paint_gradient_circle(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, aurora_color(0.5));
+    let steps = 48;
+    for i in 0..=steps {
+        let a = i as f32 / steps as f32 * std::f32::consts::TAU;
+        let pos = center + egui::vec2(a.cos(), a.sin()) * radius;
+        let t = (pos.x - (center.x - radius)) / (radius * 2.0);
+        mesh.colored_vertex(pos, aurora_color(t));
+        if i > 0 {
+            mesh.add_triangle(0, i, i + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Rounded bar filled with a left-to-right aurora gradient.
+pub fn paint_gradient_bar(painter: &egui::Painter, rect: egui::Rect) {
+    let segments = 24;
+    for i in 0..segments {
+        let f0 = i as f32 / segments as f32;
+        let f1 = (i + 1) as f32 / segments as f32;
+        let seg = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + rect.width() * f0, rect.top()),
+            egui::pos2(rect.left() + rect.width() * f1 + 0.5, rect.bottom()),
+        );
+        painter.rect_filled(seg, 0.0, aurora_color((f0 + f1) * 0.5));
+    }
 }

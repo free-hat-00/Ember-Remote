@@ -15,6 +15,12 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
         .frame(egui::Frame::none().fill(BG).inner_margin(10.0))
         .show(ctx, |ui| {
             ui.set_opacity(app.transition_alpha);
+            let panel = ui.max_rect();
+            theme::paint_aurora_glow(
+                ui.painter(),
+                Pos2::new(panel.center().x, panel.top() + panel.height() * 0.34),
+                panel.width() * 0.62,
+            );
             let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
             if app.scroll_apps {
                 scroll = scroll.vertical_scroll_offset(360.0);
@@ -41,15 +47,12 @@ pub fn draw_full(app: &mut RemoteApp, ctx: &egui::Context, text_focused: &mut bo
 
 fn header(app: &mut RemoteApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new("FIRESTICK").size(11.0).color(ACCENT).strong());
-            ui.label(
-                RichText::new(app.device_label())
-                    .size(20.0)
-                    .color(TEXT)
-                    .strong(),
-            );
-        });
+        ui.label(
+            RichText::new("FIRESTICK REMOTE")
+                .size(10.0)
+                .color(MUTED)
+                .strong(),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if icon_chip(ui, "settings", Icon::Settings, "Settings") {
                 app.show_settings = !app.show_settings;
@@ -62,18 +65,28 @@ fn header(app: &mut RemoteApp, ui: &mut egui::Ui) {
             }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(2.0);
     let (color, label, pulse) = status_bits(app);
-    let resp = egui::Frame::none()
-        .fill(CARD)
-        .rounding(20.0)
-        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-        .show(ui, |ui| {
+    let resp = ui
+        .vertical_centered(|ui| {
             ui.horizontal(|ui| {
+                let total = 14.0 + app.device_label().len() as f32 * 10.5;
+                ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
                 widgets::status_dot(ui, color, pulse);
-                ui.label(RichText::new(label).size(13.0).strong().color(TEXT));
-                ui.label(RichText::new("· tap to manage").size(11.0).color(MUTED));
+                ui.label(
+                    RichText::new(app.device_label())
+                        .size(20.0)
+                        .color(TEXT)
+                        .strong(),
+                );
             });
+            ui.label(
+                RichText::new(label.to_uppercase())
+                    .size(10.0)
+                    .color(MUTED)
+                    .strong(),
+            )
+            .on_hover_text("Tap to manage connection");
         })
         .response
         .interact(Sense::click());
@@ -84,13 +97,13 @@ fn header(app: &mut RemoteApp, ui: &mut egui::Ui) {
 
 fn status_bits(app: &RemoteApp) -> (Color32, String, bool) {
     if app.demo {
-        return (OK, format!("Connected · {}", app.device_label()), false);
+        return (OK, "Connected".into(), false);
     }
     match app.adb_found {
         Some(false) => (BAD, "ADB not found".into(), false),
         None => (MUTED, "Checking for ADB…".into(), true),
         Some(true) if app.connecting => (WARN, "Connecting…".into(), true),
-        Some(true) if app.connected() => (OK, format!("Connected · {}", app.device_label()), false),
+        Some(true) if app.connected() => (OK, "Connected".into(), false),
         Some(true) => (WARN, "Not connected".into(), false),
     }
 }
@@ -197,110 +210,103 @@ fn connect_card(app: &mut RemoteApp, ui: &mut egui::Ui) {
 }
 
 fn now_playing_strip(app: &RemoteApp, ui: &mut egui::Ui) {
-    egui::Frame::none()
-        .fill(CARD)
-        .rounding(12.0)
-        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+    let frame = egui::Frame::none()
+        .fill(theme::with_alpha(CARD, 0.85))
+        .rounding(16.0)
+        .stroke(Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14)))
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0));
+    let resp = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if app.now_playing.title.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("NOW").size(10.0).color(ACCENT).strong());
-                if app.now_playing.title.is_empty() {
-                    ui.label(RichText::new("Nothing playing").color(MUTED).size(12.5));
-                    return;
-                }
-                let state = app.now_playing.state.as_str();
-                let app_name = app.now_playing.app.as_str();
-                let reserve = if state.is_empty() { 8.0 } else { 64.0 }
-                    + if app_name.is_empty() { 0.0 } else { 78.0 };
-                let title_w = (ui.available_width() - reserve).max(48.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(title_w, 18.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_max_width(title_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&app.now_playing.title)
-                                    .strong()
-                                    .size(13.0)
-                                    .color(TEXT),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&app.now_playing.title);
-                    },
-                );
-                if !app_name.is_empty() {
-                    ui.label(
-                        RichText::new(app_name)
-                            .color(MUTED)
-                            .size(12.0),
-                    );
-                }
-                if !state.is_empty() {
-                    ui.label(RichText::new(state).color(OK).size(12.0));
-                }
+                ui.label(RichText::new("Nothing playing").color(MUTED).size(12.5));
             });
-        });
+            return;
+        }
+        ui.label(
+            RichText::new(&app.now_playing.title)
+                .strong()
+                .size(15.0)
+                .color(TEXT),
+        )
+        .on_hover_text(&app.now_playing.title);
+        let mut sub = String::new();
+        if !app.now_playing.app.is_empty() {
+            sub.push_str(&app.now_playing.app);
+        }
+        if !app.now_playing.state.is_empty() {
+            if !sub.is_empty() {
+                sub.push_str(" · ");
+            }
+            sub.push_str(&app.now_playing.state);
+        }
+        if !sub.is_empty() {
+            ui.label(RichText::new(sub).color(MUTED).size(12.0));
+        }
+        ui.add_space(6.0);
+        let (bar, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), 3.0),
+            Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(bar, 1.5, theme::with_alpha(Color32::WHITE, 0.12));
+        theme::paint_gradient_bar(ui.painter(), bar);
+    });
+    let _ = resp;
 }
 
 fn remote_body(app: &mut RemoteApp, ui: &mut egui::Ui) {
-    egui::Frame::none()
-        .fill(BODY)
-        .rounding(22.0)
-        .stroke(Stroke::new(1.0, theme::LINE))
-        .inner_margin(12.0)
-        .show(ui, |ui| {
-            let w = ui.available_width();
-            let gap = 8.0;
-            let col = ((w - gap * 4.0) / 5.0).max(36.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                key_btn(app, ui, "power", Icon::Power, "Power", POWER, Vec2::new(col, 52.0), keys::POWER);
-                key_btn(app, ui, "home", Icon::Home, "Home", theme::BTN, Vec2::new(col, 52.0), keys::HOME);
-                key_btn(app, ui, "back", Icon::Back, "Back", theme::BTN, Vec2::new(col, 52.0), keys::BACK);
-                key_btn(app, ui, "menu", Icon::Menu, "Menu", theme::BTN, Vec2::new(col, 52.0), keys::MENU);
-                key_btn(app, ui, "search", Icon::Search, "Search", theme::BTN, Vec2::new(col, 52.0), keys::SEARCH);
-            });
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                let hit = widgets::dpad(ui, 136.0);
-                apply_dpad(app, hit);
-            });
-            ui.add_space(8.0);
-            let third = ((w - gap * 2.0) / 3.0).max(48.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                hold_btn(app, ui, "voldown", Icon::VolDown, "Vol −", theme::BTN, Vec2::new(third, 40.0), keys::VOLUME_DOWN);
-                key_btn(app, ui, "mute", Icon::Mute, "Mute", theme::BTN, Vec2::new(third, 40.0), keys::MUTE);
-                hold_btn(app, ui, "volup", Icon::VolUp, "Vol +", theme::BTN, Vec2::new(third, 40.0), keys::VOLUME_UP);
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                key_btn(app, ui, "rew", Icon::Rewind, "Rewind", theme::BTN, Vec2::new(third, 40.0), keys::MEDIA_REWIND);
-                key_btn(app, ui, "play", Icon::PlayPause, "Play", PLAY, Vec2::new(third, 40.0), keys::MEDIA_PLAY_PAUSE);
-                key_btn(app, ui, "ff", Icon::Forward, "Forward", theme::BTN, Vec2::new(third, 40.0), keys::MEDIA_FAST_FORWARD);
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                key_btn(app, ui, "chdn", Icon::ChannelDown, "CH −", theme::BTN, Vec2::new(third, 36.0), keys::CHANNEL_DOWN);
-                key_btn(app, ui, "stop", Icon::Stop, "Stop", theme::BTN, Vec2::new(third, 36.0), keys::MEDIA_STOP);
-                key_btn(app, ui, "chup", Icon::ChannelUp, "CH +", theme::BTN, Vec2::new(third, 36.0), keys::CHANNEL_UP);
-            });
-        });
+    let w = ui.available_width();
+    let gap = 10.0;
+    ui.vertical_centered(|ui| {
+        let hit = widgets::dpad(ui, (w * 0.62).clamp(170.0, 240.0));
+        apply_dpad(app, hit);
+    });
+    ui.add_space(14.0);
+    // Circle outline buttons, icon-only with tooltips (Aurora OLED).
+    let btn = ((w - gap * 4.0) / 5.0).clamp(44.0, 58.0);
+    let row_w = btn * 5.0 + gap * 4.0;
+    let indent = ((w - row_w) * 0.5).max(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.spacing_mut().item_spacing.x = gap;
+        key_btn(app, ui, "power", Icon::Power, "Power", POWER, Vec2::splat(btn), keys::POWER);
+        key_btn(app, ui, "home", Icon::Home, "Home", theme::BTN, Vec2::splat(btn), keys::HOME);
+        key_btn(app, ui, "back", Icon::Back, "Back", theme::BTN, Vec2::splat(btn), keys::BACK);
+        key_btn(app, ui, "menu", Icon::Menu, "Menu", theme::BTN, Vec2::splat(btn), keys::MENU);
+        key_btn(app, ui, "search", Icon::Search, "Search", theme::BTN, Vec2::splat(btn), keys::SEARCH);
+    });
+    ui.add_space(10.0);
+    let row2_w = btn * 5.0 + gap * 4.0;
+    ui.horizontal(|ui| {
+        ui.add_space(((w - row2_w) * 0.5).max(0.0));
+        ui.spacing_mut().item_spacing.x = gap;
+        hold_btn(app, ui, "voldown", Icon::VolDown, "Volume down", theme::BTN, Vec2::splat(btn), keys::VOLUME_DOWN);
+        key_btn(app, ui, "mute", Icon::Mute, "Mute", theme::BTN, Vec2::splat(btn), keys::MUTE);
+        hold_btn(app, ui, "volup", Icon::VolUp, "Volume up", theme::BTN, Vec2::splat(btn), keys::VOLUME_UP);
+        key_btn(app, ui, "chdn", Icon::ChannelDown, "Channel down", theme::BTN, Vec2::splat(btn), keys::CHANNEL_DOWN);
+        key_btn(app, ui, "chup", Icon::ChannelUp, "Channel up", theme::BTN, Vec2::splat(btn), keys::CHANNEL_UP);
+    });
+    ui.add_space(10.0);
+    let row3_w = btn * 4.0 + gap * 3.0;
+    ui.horizontal(|ui| {
+        ui.add_space(((w - row3_w) * 0.5).max(0.0));
+        ui.spacing_mut().item_spacing.x = gap;
+        key_btn(app, ui, "rew", Icon::Rewind, "Rewind", theme::BTN, Vec2::splat(btn), keys::MEDIA_REWIND);
+        key_btn(app, ui, "play", Icon::PlayPause, "Play / Pause", PLAY, Vec2::splat(btn), keys::MEDIA_PLAY_PAUSE);
+        key_btn(app, ui, "stop", Icon::Stop, "Stop", theme::BTN, Vec2::splat(btn), keys::MEDIA_STOP);
+        key_btn(app, ui, "ff", Icon::Forward, "Fast-forward", theme::BTN, Vec2::splat(btn), keys::MEDIA_FAST_FORWARD);
+    });
 }
 
 fn apps_section(app: &mut RemoteApp, ui: &mut egui::Ui, text_focused: &mut bool) {
     egui::Frame::none()
-        .fill(CARD)
-        .rounding(16.0)
-        .inner_margin(12.0)
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(egui::Margin::symmetric(2.0, 6.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Apps").size(15.0).strong().color(ACCENT));
+                ui.label(RichText::new("Apps").size(15.0).strong().color(TEXT));
                 ui.label(RichText::new("Ctrl+1–8").size(11.0).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if app.edit_mode { "Done" } else { "Edit" };
@@ -873,12 +879,12 @@ fn key_btn(
     size: Vec2,
     code: i32,
 ) {
-    let style = if label.is_empty() {
-        ButtonStyle::icon(icon, fill)
+    let resp = widgets::remote_button(ui, id, size, ButtonStyle::icon(icon, fill));
+    let resp = if label.is_empty() {
+        resp
     } else {
-        ButtonStyle::labeled(icon, label, fill)
+        resp.on_hover_text(label)
     };
-    let resp = widgets::remote_button(ui, id, size, style);
     if resp.clicked() {
         app.send_key(code, keys::key_name(code));
     }
@@ -894,12 +900,12 @@ fn hold_btn(
     size: Vec2,
     code: i32,
 ) {
-    let style = if label.is_empty() {
-        ButtonStyle::icon(icon, fill)
+    let resp = widgets::remote_button(ui, id, size, ButtonStyle::icon(icon, fill));
+    let resp = if label.is_empty() {
+        resp
     } else {
-        ButtonStyle::labeled(icon, label, fill)
+        resp.on_hover_text(label)
     };
-    let resp = widgets::remote_button(ui, id, size, style);
     if resp.is_pointer_button_down_on() {
         // First frame of the press sends once; later frames repeat after a delay.
         if ui.input(|i| i.pointer.primary_pressed()) {
