@@ -38,3 +38,19 @@ ADB work runs on a background thread so the window stays responsive.
 ## Notes
 
 This project was verified with unit tests and a local UI build. Live Firestick control still needs a real device on the same network.
+
+## Known limitations
+
+- **Prime Video cannot be a shortcut on Fire TV.** It has no standalone
+  package; it is baked into the Fire OS launcher and its entry activity
+  requires a signature-level permission ADB cannot hold. (On Android TV
+  devices `com.amazon.amazonvideo` works as a normal shortcut.)
+- **Settings** launches via activity
+  `com.amazon.tv.launcher/.ui.SettingsActivity` with package
+  `com.amazon.tv.settings.v2` (the package provides the icon).
+- **Volume keys** only adjust the Fire TV's own audio stream. With
+  speakers on HDMI-ARC/optical or an AVR, ADB volume has no effect.
+- App icons are fetched from the device over ADB and cached in
+  `firestick-remote-icons/` next to the config. To override one, drop a
+  PNG named `<package>.png` in that folder (light artwork reads best on
+  the dark tiles) and restart the app.
