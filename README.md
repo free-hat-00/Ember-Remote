@@ -15,7 +15,7 @@ A Windows desktop remote for Amazon Fire TV / Firestick. It talks to the stick o
 ```powershell
 cd app
 cargo build --release
-.\target\release\firestick-remote.exe
+.\target\release\ember.exe
 ```
 
 The first launch looks for ADB, then you can connect with the Firestick address (`IP:5555`). Connection and pairing stay in a drawer once the stick is online.
@@ -39,7 +39,7 @@ ADB work runs on a background thread so the window stays responsive.
 
 ## Notes
 
-This project was verified with unit tests and a local UI build. Live Firestick control still needs a real device on the same network.
+Verified with unit tests and against a real Fire TV on the local network (connection, keys, app launch, icon fetching, now playing).
 
 ## Known limitations
 
@@ -63,6 +63,6 @@ This project was verified with unit tests and a local UI build. Live Firestick c
   session in a Playing/Paused state; some players never publish one,
   so the strip can read idle while something is on screen.
 - App icons are fetched from the device over ADB and cached in
-  `firestick-remote-icons/` next to the config. To override one, drop a
+  `ember-icons/` next to the config. To override one, drop a
   PNG named `<package>.png` in that folder (light artwork reads best on
   the dark tiles) and restart the app.

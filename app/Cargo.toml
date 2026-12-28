@@ -1,5 +1,5 @@
 [package]
-name = "firestick-remote"
+name = "ember"
 version = "0.3.0"
 edition = "2021"
 description = "Ember - desktop remote for Amazon Fire TV / Firestick over ADB"

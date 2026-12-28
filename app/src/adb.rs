@@ -534,7 +534,7 @@ fn adb_shell(adb: &Path, serial: &str, shell_cmd: &str) -> (bool, String) {
 
 fn screenshot_dir() -> PathBuf {
     if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
-        let pictures = PathBuf::from(&home).join("Pictures").join("Firestick Remote");
+        let pictures = PathBuf::from(&home).join("Pictures").join("Ember");
         if std::fs::create_dir_all(&pictures).is_ok() {
             return pictures;
         }
@@ -548,7 +548,7 @@ fn timestamp_name() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("firestick-{secs}.png")
+    format!("ember-{secs}.png")
 }
 
 pub fn worker_loop(rx: Receiver<Job>, tx: Sender<WorkerMsg>) {

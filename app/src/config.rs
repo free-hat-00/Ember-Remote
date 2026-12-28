@@ -159,18 +159,41 @@ pub fn pretty_package(pkg: &str) -> String {
     }
 }
 
+/// If a pre-rename config exists in `dir`, rename it to ember.json
+/// (with its .bak) so existing setups carry over. Returns the path
+/// to use when a config was found there.
+fn migrate_legacy_config(dir: &Path) -> Option<PathBuf> {
+    let current = dir.join("ember.json");
+    if current.is_file() {
+        return Some(current);
+    }
+    let legacy = dir.join("firestick-remote.json");
+    if legacy.is_file() {
+        if std::fs::rename(&legacy, &current).is_ok() {
+            let legacy_bak = dir.join("firestick-remote.json.bak");
+            if legacy_bak.is_file() {
+                let _ = std::fs::rename(&legacy_bak, dir.join("ember.json.bak"));
+            }
+            return Some(current);
+        }
+        return Some(legacy);
+    }
+    None
+}
+
 pub fn config_path() -> PathBuf {
-    if let Ok(override_path) = std::env::var("FIRESTICK_REMOTE_CONFIG") {
-        if !override_path.trim().is_empty() {
-            return PathBuf::from(override_path);
+    for var in ["EMBER_CONFIG", "FIRESTICK_REMOTE_CONFIG"] {
+        if let Ok(override_path) = std::env::var(var) {
+            if !override_path.trim().is_empty() {
+                return PathBuf::from(override_path);
+            }
         }
     }
     // Existing portable config next to the exe wins, so current setups
     // carry over untouched.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let p = dir.join("firestick-remote.json");
-            if p.is_file() {
+            if let Some(p) = migrate_legacy_config(dir) {
                 return p;
             }
         }
@@ -178,18 +201,22 @@ pub fn config_path() -> PathBuf {
     // Fresh installs live in %APPDATA%\Ember (survives exe moves/updates).
     if let Ok(appdata) = std::env::var("APPDATA") {
         if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("Ember").join("firestick-remote.json");
+            let dir = PathBuf::from(appdata).join("Ember");
+            if let Some(p) = migrate_legacy_config(&dir) {
+                return p;
+            }
+            return dir.join("ember.json");
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let p = dir.join("firestick-remote.json");
+            let p = dir.join("ember.json");
             if writable_probe(&p) {
                 return p;
             }
         }
     }
-    PathBuf::from("firestick-remote.json")
+    PathBuf::from("ember.json")
 }
 
 fn writable_probe(path: &Path) -> bool {
