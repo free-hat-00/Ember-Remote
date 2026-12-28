@@ -1,4 +1,6 @@
-//! Desktop Firestick remote.
+//! Ember - desktop Fire TV remote.
+// No terminal window behind the app in release builds.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //!
 //! Talks to a Fire TV / Firestick on the same network over ADB.
 //! All ADB work runs on a background thread; the UI never blocks on it.

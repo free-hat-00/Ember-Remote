@@ -40,6 +40,7 @@ pub enum Job {
     Screenshot { serial: String },
     NowPlaying { serial: String },
     Sleep { serial: String },
+    Discover,
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +57,7 @@ pub enum WorkerMsg {
     ScreenshotSaved(String),
     CommandOk(String),
     CommandFailed(String),
+    Discovered(Vec<String>),
 }
 
 pub fn normalize_host_port(addr: &str) -> String {
@@ -819,6 +821,14 @@ fn handle_job(adb: &Path, job: Job, tx: &Sender<WorkerMsg>) {
                 let _ = tx.send(WorkerMsg::NowPlaying(parse_now_playing(&out)));
             }
         }
+        Job::Discover => {
+            let hosts = discover_hosts();
+            let _ = tx.send(WorkerMsg::Log(format!(
+                "Network scan: {} host(s) with ADB port 5555 open.",
+                hosts.len()
+            )));
+            let _ = tx.send(WorkerMsg::Discovered(hosts));
+        }
         Job::Sleep { serial } => {
             if serial.is_empty() {
                 let _ = tx.send(WorkerMsg::CommandFailed("No device selected — connect first.".into()));
@@ -965,6 +975,49 @@ fn fetch_one_icon(adb: &Path, serial: &str, package: &str) -> Result<(), String>
     } else {
         last_err
     })
+}
+
+/// Scan the local /24 for hosts listening on ADB port 5555.
+/// Fire TVs don't reliably advertise mDNS, so a quick parallel TCP
+/// probe is the dependable discovery path. ~1s on a typical LAN.
+pub fn discover_hosts() -> Vec<String> {
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+    let local: Option<Ipv4Addr> = (|| {
+        let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+        sock.connect("8.8.8.8:80").ok()?;
+        match sock.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(v4) => Some(v4),
+            _ => None,
+        }
+    })();
+    let Some(local) = local else {
+        return Vec::new();
+    };
+    let octets = local.octets();
+    let candidates: Vec<Ipv4Addr> = (1..=254u8)
+        .map(|last| Ipv4Addr::new(octets[0], octets[1], octets[2], last))
+        .filter(|ip| *ip != local)
+        .collect();
+    let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut handles = Vec::new();
+    for chunk in candidates.chunks(16) {
+        let chunk: Vec<Ipv4Addr> = chunk.to_vec();
+        let found = found.clone();
+        handles.push(std::thread::spawn(move || {
+            for ip in chunk {
+                let addr = SocketAddr::from((ip, 5555));
+                if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+                    found.lock().unwrap().push(format!("{ip}:5555"));
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let mut hosts = found.lock().unwrap().clone();
+    hosts.sort();
+    hosts
 }
 
 fn launch_app(

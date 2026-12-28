@@ -187,6 +187,29 @@ fn connect_card(app: &mut RemoteApp, ui: &mut egui::Ui) {
                 }
             });
             ui.checkbox(&mut app.cfg.auto_reconnect, "Auto-reconnect to the last device");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!app.discovering, egui::Button::new("Find on network"))
+                    .clicked()
+                {
+                    app.discover_now();
+                }
+                if app.discovering {
+                    ui.label(RichText::new("Scanning…").color(MUTED).size(12.0));
+                }
+            });
+            if !app.discovered_hosts.is_empty() {
+                ui.label(RichText::new("Found on your network").size(12.0).color(MUTED));
+                for host in app.discovered_hosts.clone() {
+                    if ui
+                        .selectable_label(app.cfg.host_port == host, format!("Fire TV candidate  ·  {host}"))
+                        .clicked()
+                    {
+                        app.cfg.host_port = host;
+                        app.connect_now();
+                    }
+                }
+            }
             if !app.cfg.saved_devices.is_empty() {
                 ui.label(RichText::new("Saved devices").size(12.0).color(MUTED));
                 let saved = app.cfg.saved_devices.clone();
