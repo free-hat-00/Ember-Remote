@@ -411,8 +411,19 @@ pub fn find_adb() -> Option<PathBuf> {
     None
 }
 
+/// Ember is a GUI-subsystem app (no console of its own), so every adb
+/// child would flash its own terminal window without CREATE_NO_WINDOW.
+fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 fn adb_version_output(adb: &Path) -> Option<String> {
-    let out = Command::new(adb).arg("version").output().ok()?;
+    let out = no_window(&mut Command::new(adb)).arg("version").output().ok()?;
     if out.status.success() {
         Some(
             String::from_utf8_lossy(&out.stdout)
@@ -433,7 +444,7 @@ fn run_with_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
-    let mut child = Command::new(adb)
+    let mut child = no_window(&mut Command::new(adb))
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
