@@ -50,16 +50,21 @@ pub fn remote_button(ui: &mut Ui, id_salt: impl std::hash::Hash, size: Vec2, sty
     };
     let shrink = 1.0 - press * 0.045;
     let draw = Rect::from_center_size(rect.center(), rect.size() * shrink);
+    let rounding = if (draw.width() - draw.height()).abs() < 1.0 {
+        draw.width() * 0.5
+    } else {
+        style.rounding
+    };
     ui.painter().rect(
         draw,
-        style.rounding,
+        rounding,
         fill,
-        Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.04 + hover * 0.08)),
+        Stroke::new(1.0, theme::with_alpha(Color32::WHITE, 0.14 + hover * 0.18)),
     );
     if hover > 0.01 {
         ui.painter().rect_stroke(
             draw.expand(1.0),
-            style.rounding + 1.0,
+            rounding + 1.0,
             Stroke::new(1.2, theme::with_alpha(ACCENT, hover * 0.55)),
         );
     }
@@ -107,10 +112,14 @@ pub fn dpad(ui: &mut Ui, diameter: f32) -> Option<DpadHit> {
     let center = rect.center();
     let radius = diameter * 0.5;
     let painter = ui.painter();
-    painter.circle_filled(center, radius, Color32::from_rgb(24, 28, 40));
-    painter.circle_stroke(center, radius, Stroke::new(1.4, theme::LINE));
-    painter.circle_filled(center, radius * 0.34, ACCENT);
-    painter.circle_stroke(center, radius * 0.34, Stroke::new(1.0, theme::ACCENT_DIM));
+    theme::paint_aurora_glow(painter, center, radius * 1.25);
+    painter.circle_filled(center, radius, theme::with_alpha(Color32::BLACK, 0.55));
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.2, theme::with_alpha(Color32::WHITE, 0.35)),
+    );
+    theme::paint_gradient_circle(painter, center, radius * 0.34);
 
     let pointer = response.interact_pointer_pos();
     let mut hover_dir = None;
@@ -125,7 +134,7 @@ pub fn dpad(ui: &mut Ui, diameter: f32) -> Option<DpadHit> {
         (DpadHit::Right, Icon::Right, Vec2::new(radius * 0.62, 0.0)),
     ] {
         let hot = hover_dir == Some(dir);
-        let col = if hot { ACCENT } else { TEXT };
+        let col = if hot { ACCENT } else { theme::with_alpha(TEXT, 0.85) };
         icons::paint(
             painter,
             icon,
@@ -138,7 +147,7 @@ pub fn dpad(ui: &mut Ui, diameter: f32) -> Option<DpadHit> {
         egui::Align2::CENTER_CENTER,
         "OK",
         egui::FontId::proportional((diameter * 0.13).clamp(12.0, 18.0)),
-        Color32::from_rgb(28, 18, 6),
+        Color32::WHITE,
     );
 
     if response.clicked() {
