@@ -123,6 +123,7 @@ pub struct RemoteApp {
     last_device_check: Instant,
     pub discovered_hosts: Vec<String>,
     pub discovering: bool,
+    titlebar_themed: bool,
     last_opacity: u8,
     pending_view_applied: bool,
 }
@@ -251,6 +252,7 @@ impl RemoteApp {
             last_device_check: Instant::now(),
             discovered_hosts: Vec::new(),
             discovering: false,
+            titlebar_themed: false,
             last_opacity: 255,
             pending_view_applied: false,
         };
@@ -1115,6 +1117,10 @@ impl RemoteApp {
 impl eframe::App for RemoteApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frames += 1;
+        if !self.titlebar_themed {
+            self.titlebar_themed = true;
+            theme_titlebar(frame);
+        }
         self.drain_worker(ctx);
         self.maybe_reconnect();
         self.tick_reconnect();
@@ -1192,6 +1198,48 @@ fn save_screenshot(path: &std::path::Path, img: &egui::ColorImage) {
 }
 
 fn set_window_opacity(_ctx: &egui::Context, _alpha: u8) {}
+
+/// Paint the Windows caption true-black (matching the app body) with
+/// white text, so the title bar melts into the UI instead of sitting
+/// on top as a dark-gray slab. DWM has no literal caption transparency;
+/// matching the background is the right way to get the look.
+fn theme_titlebar(frame: &eframe::Frame) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                let hwnd = h.hwnd.get() as isize as HWND;
+                unsafe {
+                    // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+ fallback)
+                    let dark: i32 = 1;
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        20,
+                        &dark as *const i32 as *const core::ffi::c_void,
+                        4,
+                    );
+                    // Win11: DWMWA_BORDER_COLOR=34, CAPTION_COLOR=35, TEXT_COLOR=36
+                    // COLORREF is 0x00BBGGRR.
+                    for (attr, color) in [(34u32, 0x0000_0000u32), (35, 0x0000_0000), (36, 0x00FF_FFFF)] {
+                        DwmSetWindowAttribute(
+                            hwnd,
+                            attr,
+                            &color as *const u32 as *const core::ffi::c_void,
+                            4,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = frame;
+    }
+}
 
 fn set_window_topmost(frame: &eframe::Frame, topmost: bool) {
     #[cfg(windows)]
