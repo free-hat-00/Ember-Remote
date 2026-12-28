@@ -468,7 +468,10 @@ impl RemoteApp {
             match msg {
                 WorkerMsg::Log(s) => self.push_log(s),
                 WorkerMsg::AdbFound(found) => self.adb_found = Some(found),
-                WorkerMsg::Devices(devs) => self.devices = devs,
+                WorkerMsg::Devices(devs) => {
+                    self.devices = devs;
+                    self.request_icons();
+                }
                 WorkerMsg::Packages(pkgs) => self.discovered = pkgs,
                 WorkerMsg::Connected { serial, host } => {
                     self.connecting = false;
@@ -478,6 +481,7 @@ impl RemoteApp {
                     self.persist();
                     self.show_connect = false;
                     self.toast("Connected");
+                    self.icons_requested.clear();
                     self.request_icons();
                 }
                 WorkerMsg::ConnectFailed(err) => {
