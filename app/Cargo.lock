@@ -512,7 +512,7 @@ dependencies = [
  "raw-window-handle",
  "serde",
  "serde_json",
- "windows-sys 0.52.0",
+ "windows-sys 0.101.0",
  "winit",
  "winresource",
  "zip",
