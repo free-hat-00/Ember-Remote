@@ -9,6 +9,12 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    ignore:
+      # eframe/egui majors are breaking migrations, done deliberately
+      - dependency-name: eframe
+        update-types: ["version-update:semver-major"]
+      - dependency-name: egui
+        update-types: ["version-update:semver-major"]
     groups:
       minor-and-patch:
         update-types:

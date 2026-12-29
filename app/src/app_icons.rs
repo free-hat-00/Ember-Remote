@@ -183,7 +183,7 @@ pub fn extract_icon_png(apk_bytes: &[u8]) -> Option<Vec<u8>> {
     let entries: Vec<(String, u64)> = (0..archive.len())
         .filter_map(|i| {
             let f = archive.by_index(i).ok()?;
-            Some((f.name().to_string(), f.size()))
+            Some((f.name().ok()?.to_string(), f.size()))
         })
         .collect();
     if let Some(best) = best_icon_entry(&entries) {

@@ -1353,7 +1353,7 @@ fn set_hwnd_borderless(hwnd: isize, borderless: bool) {
             SetWindowLongW(hwnd, GWL_STYLE, next as i32);
             SetWindowPos(
                 hwnd,
-                0,
+                std::ptr::null_mut(),
                 0,
                 0,
                 0,
@@ -1417,7 +1417,7 @@ fn windows_monitors(ctx: &egui::Context) -> Vec<crate::dock::Monitor> {
     let mut rects: Vec<RECT> = Vec::new();
     unsafe {
         EnumDisplayMonitors(
-            0,
+            std::ptr::null_mut(),
             std::ptr::null(),
             Some(collect),
             &mut rects as *mut _ as LPARAM,
