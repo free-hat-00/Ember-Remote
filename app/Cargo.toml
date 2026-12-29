@@ -6,7 +6,7 @@ description = "Ember - desktop remote for Amazon Fire TV / Firestick over ADB"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 serde = { version = "1", features = ["derive"] }
