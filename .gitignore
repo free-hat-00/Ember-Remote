@@ -5,6 +5,10 @@
 # Local runtime config (may contain device addresses)
 firestick-remote.json
 **/firestick-remote.json
+ember.json
+**/ember.json
+ember.json.bak
+**/ember.json.bak
 
 # Local screenshots and capture leftovers
 /app/shots/
@@ -15,7 +19,7 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
-# Craft Anything project state (local only, not part of the app)
+# Local tooling state (not part of the app)
 /transcript.json
 /build-activity.log
 /craft.json
@@ -32,3 +36,5 @@ Desktop.ini
 # Cached app icons pulled from the TV
 firestick-remote-icons/
 **/firestick-remote-icons/
+ember-icons/
+**/ember-icons/

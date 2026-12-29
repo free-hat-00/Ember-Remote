@@ -75,3 +75,7 @@ Verified with unit tests and against a real Fire TV on the local network (connec
   `ember-icons/` next to the config. To override one, drop a
   PNG named `<package>.png` in that folder (light artwork reads best on
   the dark tiles) and restart the app.
+
+## Author
+
+Built by **Eric Stevenson** ([@free-hat-00](https://github.com/free-hat-00)) — my first shipped project. Feedback and issues welcome.

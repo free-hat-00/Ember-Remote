@@ -625,6 +625,18 @@ fn footer_tools(app: &mut RemoteApp, ui: &mut egui::Ui) {
             }
         });
     });
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new(concat!(
+                "Ember v",
+                env!("CARGO_PKG_VERSION"),
+                " · by Eric Stevenson"
+            ))
+            .color(MUTED)
+            .size(11.0),
+        );
+    });
 }
 
 fn tools_card(app: &mut RemoteApp, ui: &mut egui::Ui) {
